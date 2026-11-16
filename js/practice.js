@@ -23,8 +23,12 @@ function renderSetup() {
   sel.innerHTML = (db.lessons.length > 1 ? '<option value="all">全部課文</option>' : '') +
     db.lessons.map(l => `<option value="${l.id}">${esc(l.title)}</option>`).join('');
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  // 題型下拉選單：打開 App 時換成上次用的（之後在這次打開期間就照你手動選的）
+  const ty = db.settings.selType;
+  if (!typeRestored && ty && [...$('#selType').options].some(o => o.value === ty)) { $('#selType').value = ty; typeRestored = true; }
   updateCounts();
 }
+let typeRestored = false;
 function updateCounts() {
   const id = $('#selLesson').value;
   const items = allItems(id);
@@ -41,25 +45,50 @@ $('#startBtn').onclick = () => {
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題，太棒了！' : '目前沒有要複習的題目，可以改選「全部依序」'); return; }
   startSession(q, $('#selType').value);
+  db.settings.selType = $('#selType').value;   // 記住上次選的題型
+  save();
 };
 
 // ---------- 作答 ----------
-// type：smart＝依熟練度自動選題型，或指定一種題型；intro：每題上方的提醒（弱點專練的規則）
-function startSession(queue, type = 'smart', intro = '') {
-  unlockVoice();   // 在按鈕的點擊裡先解鎖播放器，聽力題才能自動播放
-  session = { queue, i: 0, results: [], before: snapshot(), type, intro };
+// type：smart＝依熟練度自動選題型；oral＝口說（跟讀 → 看中文說英文 → 情境反應）；或指定一種題型
+// intro：每題上方的提醒（弱點專練的規則）
+async function startSession(queue, type = 'smart', intro = '') {
+  unlockVoice();   // 在按鈕的點擊裡先解鎖播放器，聽力題、情境題的對方才能自動唸
+  wakeAudio();     // 同樣要在點擊裡叫醒，才量得到開口時間、說完自動送出
+  const s = session = { queue, i: 0, results: [], before: snapshot(), type, intro };
   $('#letterCard').classList.add('hidden');
   $('#home').classList.add('hidden');
   $('#summary').classList.add('hidden');
   $('#quiz').classList.remove('hidden');
+  // 情境反應題要先請 Gemini 設計情境（整批一次，存在句子裡，下次直接用）
+  const need = queue.filter(it => wantsScene(it, type) && sceneStale(it));
+  if (need.length) {
+    showPreparing('Gemini 正在設計生活情境…');
+    try { await makeScenes(need); } catch (e) { toast('情境準備失敗，這次先用看中文說英文：' + e.message); }
+    if (session !== s) return;
+  }
   showQuestion();
 }
+function showPreparing(text) {
+  $('#progText').textContent = '準備中…';
+  $('#progBar').style.width = '0%';
+  ['#qIntro', '#qZh', '#qHint', '#rtBox', '#result', '#nextActions', '#askActions', '#answer'].forEach(s => $(s).classList.add('hidden'));
+  $('#qMode').textContent = '🎭 情境反應';
+  $('#qPrompt').textContent = text;
+  $('#modeArea').innerHTML = '';
+}
 function current() { return session.queue[session.i]; }
+const rtTarget = () => db.settings.rtTarget == null ? 5 : +db.settings.rtTarget;
+const todayType = () => db.settings.todayType || 'oral';
+// 用說的題型：會量開口時間、說完自動送出
+const VOICE_MODES = ['speak', 'scene'];
 function showQuestion() {
   const it = current(), n = session.queue.length;
   cancelRecording();
+  wakeAudio();
   if (session.recUrl) { URL.revokeObjectURL(session.recUrl); session.recUrl = null; }
-  session.hints = 0; session.answered = false;
+  session.hints = 0; session.answered = false; session.afterVoice = false;
+  session.shownAt = performance.now(); session.onsetAt = null;
   const mode = session.mode = modeFor(it, session.type), m = MODES[mode];
   $('#progText').textContent = `第 ${session.i + 1} 題 / 共 ${n} 題`;
   $('#progBar').style.width = (session.i / n * 100) + '%';
@@ -68,22 +97,66 @@ function showQuestion() {
   $('#qMode').textContent = `${m.icon} ${m.name}`;
   $('#qPrompt').textContent = m.prompt;
   $('#qZh').textContent = it.zh;
-  $('#qZh').classList.toggle('hidden', mode === 'listen');   // 聽力題的中文就是答案
+  $('#qZh').classList.toggle('hidden', mode === 'listen' || mode === 'scene');   // 聽力題的中文就是答案；情境題不給翻譯
   $('#qHint').classList.add('hidden');
   $('#modeArea').innerHTML = '';
   $('#answer').value = ''; $('#answer').disabled = false;
-  Object.entries({ answer: '#answer', mic: '#micBtn', hint: '#hintBtn', submit: '#submitBtn' })
-    .forEach(([k, sel]) => $(sel).classList.toggle('hidden', !m.ui.includes(k)));
-  $('#micBtn').classList.toggle('primary', mode === 'shadow');   // 跟讀只能用說的，錄音鈕放大
+  // 用說的題型：打字框和「送出」先收起來，只留一個「⌨️ 打字」，要打字時再按
+  const typing = session.typing || !canRecord(), voice = VOICE_MODES.includes(mode) && !typing;
+  const ui = voice ? m.ui.filter(k => k !== 'answer' && k !== 'submit').concat('type') : m.ui;
+  Object.entries({ answer: '#answer', mic: '#micBtn', hint: '#hintBtn', submit: '#submitBtn', type: '#typeBtn' })
+    .forEach(([k, sel]) => $(sel).classList.toggle('hidden', !ui.includes(k)));
+  $('#micBtn').classList.toggle('primary', mode === 'shadow' || voice);   // 只能或主要用說的，錄音鈕放大
   $('#result').classList.add('hidden');
   $('#askActions').classList.remove('hidden');
   $('#nextActions').classList.add('hidden');
   setBusy(false);
+  if (voice) startRtClock(); else hideRtClock();
   m.show(it);
   preloadNext();
 }
+// ---------- 開口時間（臨場反應） ----------
+// 題目出現（情境題是對方說完）到你開口的秒數。超過目標變成橘色，但不擋你，說出來就好
+function startRtClock() {
+  stopRtClock();
+  const t = rtTarget(), box = $('#rtBox');
+  box.classList.toggle('hidden', !t);   // 目標設「不限時」：不顯示計時，但照樣記錄
+  box.classList.remove('over');
+  $('#rtFill').style.width = '0%';
+  $('#rtText').textContent = '';
+  if (!t) return;
+  const s = session;
+  s.rtTimer = setInterval(() => {
+    if (session !== s) { clearInterval(s.rtTimer); return; }
+    if (s.afterVoice) { $('#rtText').textContent = '聽對方說…'; return; }
+    const sec = ((s.onsetAt != null ? s.onsetAt : performance.now()) - s.shownAt) / 1000;
+    $('#rtFill').style.width = Math.min(sec / t, 1) * 100 + '%';
+    box.classList.toggle('over', sec > t);
+    $('#rtText').textContent = s.onsetAt != null ? `開口 ${sec.toFixed(1)} 秒` : `${sec.toFixed(1)} 秒`;
+    if (s.onsetAt != null) stopRtClock();
+  }, 100);
+}
+function stopRtClock() { if (session && session.rtTimer) { clearInterval(session.rtTimer); session.rtTimer = null; } }
+function hideRtClock() { stopRtClock(); $('#rtBox').classList.add('hidden'); }
+// 對方的話（情境題）、標準發音（跟讀）播完：從這一刻開始算反應時間，自動開始錄音
+voicePlayer.addEventListener('ended', () => {
+  const s = session;
+  if (!s || s.answered || !s.afterVoice || rec) return;
+  s.afterVoice = false;
+  s.shownAt = performance.now(); s.onsetAt = null;
+  if (autoRec()) setTimeout(() => { if (session === s && !s.answered && !rec) startRecording(PRACTICE_REC); }, 250);
+});
+$('#typeBtn').onclick = () => {
+  cancelRecording();
+  session.typing = true;   // 這一輪之後的題目都用打字，下一輪再回到用說的
+  hideRtClock();
+  ['#answer', '#submitBtn'].forEach(s => $(s).classList.remove('hidden'));
+  $('#typeBtn').classList.add('hidden');
+  $('#micBtn').classList.remove('primary');
+  $('#answer').focus();
+};
 function setBusy(b, label) {
-  ['#submitBtn', '#hintBtn', '#skipBtn', '#micBtn'].forEach(s => $(s).disabled = b);
+  ['#submitBtn', '#hintBtn', '#skipBtn', '#micBtn', '#typeBtn'].forEach(s => $(s).disabled = b);
   $('#answer').disabled = b;
   $('#submitBtn').textContent = b ? (label || 'Gemini 批改中…') : (session && MODES[session.mode].submitLabel) || '送出';
 }
@@ -94,9 +167,12 @@ $('#hintBtn').onclick = () => {
   session.hints = Math.min(session.hints + 1, words.length);
   $('#qHint').textContent = '提示：' + words.slice(0, session.hints).join(' ') + (session.hints < words.length ? ' …' : '');
   $('#qHint').classList.remove('hidden');
-  $('#answer').focus();
+  // 已經在打字的話，看完提示接著打；還沒打字（可能要用說的）就不要叫出鍵盤
+  if ($('#answer').value) $('#answer').focus(); else autoFocus($('#answer'));
 };
-$('#skipBtn').onclick = () => finish('', { verdict: 'wrong', errors: [], corrected: '', note: '已跳過，這題會列入錯題。' });
+// 手機上自動把游標放進輸入框會跳出鍵盤，蓋住題目和 🎤 錄音鈕；所以只有用滑鼠的電腦才自動放，手機要打字自己點一下
+function autoFocus(el) { if (matchMedia('(pointer: fine)').matches) el.focus(); }
+$('#skipBtn').onclick = () => { cancelRecording(); finish('', { verdict: 'wrong', errors: [], corrected: '', note: '已跳過，這題會列入錯題。' }); };
 $('#submitBtn').onclick = () => { const m = MODES[session.mode]; if (m.submit) m.submit(current()); else submit(); };
 $('#answer').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -122,7 +198,9 @@ async function submit() {
   }
   setBusy(true);
   try {
-    const r = await gemini(GRADE_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的英文：${ans}`);
+    const r = session.mode === 'scene'
+      ? await gemini(SCENE_GRADE_PROMPT, sceneInput(it) + `\n學生的英文：${ans}`)
+      : await gemini(GRADE_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的英文：${ans}`);
     if (!VERDICT[r.verdict]) r.verdict = 'partial';
     finish(ans, r);
   } catch (e) {
@@ -134,10 +212,16 @@ async function submit() {
 function finish(ans, r) {
   const it = current();
   session.answered = true;
+  session.afterVoice = false;
+  hideRtClock();
   const usedHint = session.hints > 0 && r.verdict === 'correct';
   const prevLevel = level(it);
+  // 開口時間：只算用說的看中文說英文、情境反應（跟讀是照著唸，不算）
+  const t = rtTarget();
+  r.rt = VOICE_MODES.includes(session.mode) && r.audio && session.onsetAt != null ? Math.round((session.onsetAt - session.shownAt) / 100) / 10 : null;
+  r.slow = r.rt != null && !!t && r.rt > t && r.verdict === 'correct' && !usedHint;
   if (ans) logAnswer(r);   // 跳過的不算進今天的量
-  schedule(it, usedHint ? 'partial' : r.verdict, ans, MODES[session.mode].cap);
+  schedule(it, usedHint ? 'partial' : r.slow ? 'slow' : r.verdict, ans, MODES[session.mode].cap);
   session.results.push({ item: it, answer: ans, r, prevLevel, mode: session.mode });
   $('#modeArea').querySelectorAll('.opt, .chip, input').forEach(x => x.disabled = true);
   $('#qZh').classList.remove('hidden');
@@ -145,23 +229,32 @@ function finish(ans, r) {
   $('#answer').disabled = true;
   $('#askActions').classList.add('hidden');
   $('#nextActions').classList.remove('hidden');
+  // 用說的作答之後，可以看著正確說法馬上再說一次
+  $('#againBtn').classList.toggle('hidden', !(r.audio && canRecord()));
+  $('#againBtn').disabled = false;
+  $('#againBtn').textContent = AGAIN_REC.label;
   $('#nextBtn').textContent = session.i + 1 < session.queue.length ? '下一題 →' : '看結果';
   $('#nextBtn').focus();
 }
 
 // cap：這種題型答對最多升到第幾階。簡單的題型（聽力、重組、克漏字、跟讀）升不到「精熟」，要自己說得出來才算真的會
+// slow：答對了，但超過開口目標才說出來。不升級，明天再練一次，練到看到就能馬上說
 function schedule(it, verdict, ans, cap = INTERVALS.length - 1) {
   const now = Date.now();
   it.attempts++;
-  if (verdict === 'correct') {
+  if (verdict === 'slow') {
     it.correct++;
-    // 已經超過這種題型的上限：答對不影響原本的複習排程
+    it.due = now + INTERVALS[1] * DAY;
+  } else if (verdict === 'correct') {
+    it.correct++;
+    // 已經到這種題型的上限：階段不升，但至少隔這種題型的間隔再出現（不然到期的句子答對了還是一直留在待複習）
     if (it.box < cap) { it.box++; it.due = now + INTERVALS[it.box] * DAY; }
+    else it.due = Math.max(it.due || 0, now + INTERVALS[cap] * DAY);
   } else {
     it.box = verdict === 'partial' ? 1 : 0;
     it.due = now + INTERVALS[it.box] * DAY;
   }
-  it.last = verdict;
+  it.last = verdict === 'slow' ? 'correct' : verdict;
   it.lastAnswer = ans;
   it.lastAt = now;
   save();
@@ -177,7 +270,8 @@ function sayBtns(text, withSlow) {
     (withSlow ? `<button class="speak" title="慢速朗讀" data-say="${esc(text)}" data-slow="1">🐢</button>` : '');
 }
 
-function renderResult(it, ans, r, usedHint) {
+function renderResult(it, ans, r, usedHint, again) {
+  const scene = session.mode === 'scene';
   const errs = list(r.errors).map(e => `
     <div class="err"><span class="tag">${esc(e.type || '錯誤')}</span>
       ${e.wrong ? `<del>${esc(e.wrong)}</del> → ` : ''}<ins>${esc(e.fix)}</ins>
@@ -187,14 +281,18 @@ function renderResult(it, ans, r, usedHint) {
   const showCorrected = r.corrected && r.corrected.trim() !== ans.trim();
   const natural = list(r.natural).filter(s => s.trim() !== it.en.trim());
   $('#result').innerHTML = `
+    ${again ? '<div class="again-tag">🔁 再說一次的結果（練習用，不影響複習排程）</div>' : ''}
     <span class="verdict v-${r.verdict}">${VERDICT[r.verdict]}</span>
+    ${r.rt != null ? `<span class="rt-tag${r.slow ? ' slow' : ''}">⏱ ${r.rt.toFixed(1)} 秒開口</span>` : ''}
     ${usedHint ? '<span class="muted">（有用提示，下次會提早複習）</span>' : ''}
+    ${r.slow ? `<div class="slow-note">答對了！不過想了 ${r.rt.toFixed(1)} 秒才開口（目標 ${rtTarget()} 秒），這句先不升級，明天再練，練到一看到就能說。</div>` : ''}
     ${r.good ? `<div class="good">👍 ${esc(r.good)}</div>` : ''}
     ${ans ? `<div class="line"><b>${r.audio ? 'Gemini 聽到' : '你的回答'}</b>${esc(ans)}</div>` : ''}
     ${r.audio && session.recUrl ? `<div class="line"><b>你的錄音</b></div><audio controls src="${session.recUrl}"></audio>` : ''}
+    ${r.tone ? `<div class="line"><b>語氣</b>${esc(r.tone)}</div>` : ''}
     ${errs}
     ${showCorrected ? `<div class="line"><b>修正後</b><ins>${esc(r.corrected)}</ins> ${sayBtns(r.corrected)}</div>` : ''}
-    <div class="line"><b>課文原句</b>${esc(it.en)} ${sayBtns(it.en, true)}</div>
+    <div class="line"><b>${scene ? '課文的說法' : '課文原句'}</b>${esc(it.en)} ${sayBtns(it.en, true)}</div>
     ${natural.length ? `<div class="line"><b>更自然的說法</b>${natural.map(s => `<div>${esc(s)} ${sayBtns(s)}</div>`).join('')}</div>` : ''}
     ${r.note ? `<div class="line muted">💡 ${esc(r.note)}</div>` : ''}
     ${renderPron(r.pronunciation, it)}
@@ -231,7 +329,7 @@ function next() {
   session.i++;
   if (session.i < session.queue.length) showQuestion(); else showSummary();
 }
-$('#quitBtn').onclick = e => { e.preventDefault(); cancelRecording(); if (session.results.length) showSummary(); else endSession(); };
+$('#quitBtn').onclick = e => { e.preventDefault(); cancelRecording(); stopRtClock(); if (session.results.length) showSummary(); else endSession(); };
 
 function showSummary() {
   const res = session.results, n = res.length;
@@ -239,10 +337,14 @@ function showSummary() {
   const tally = {};
   res.forEach(x => (x.r.errors || []).forEach(e => { const t = e.type || '其他'; tally[t] = (tally[t] || 0) + 1; }));
   const top = Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 3);
-  const missed = res.filter(x => x.r.verdict !== 'correct');
+  // 答錯的、還有答對但想太久的，都列進「要再加強」，重練時一起練
+  const missed = res.filter(x => x.r.verdict !== 'correct' || x.r.slow);
+  const slowN = missed.filter(x => x.r.slow).length;
   const spoken = res.filter(x => x.r.pronunciation);
+  const timed = res.filter(x => x.r.rt != null);
   const byMode = Object.keys(MODES).map(k => [k, res.filter(x => x.mode === k).length]).filter(x => x[1]);
   const pronAvg = spoken.length ? (spoken.reduce((s, x) => s + clampScore(x.r.pronunciation.score), 0) / spoken.length).toFixed(1) : '';
+  const rtAvg = timed.length ? (timed.reduce((s, x) => s + x.r.rt, 0) / timed.length).toFixed(1) : '';
   $('#summary').innerHTML = `
     <h2>練習結果</h2>
     <div class="cheer">${cheers(session).map(c => `<div>${esc(c)}</div>`).join('')}</div>
@@ -250,15 +352,16 @@ function showSummary() {
       <div><span class="muted">答對率</span><strong>${n ? Math.round(ok / n * 100) : 0}%</strong></div>
       <div><span class="muted">完全正確</span><strong>${ok} / ${n}</strong></div>
       ${pronAvg ? `<div><span class="muted">發音平均</span><strong>${pronAvg} / 5</strong></div>` : ''}
+      ${rtAvg ? `<div><span class="muted">平均開口</span><strong>${rtAvg} 秒</strong></div>` : ''}
     </div>
     ${byMode.length > 1 ? `<p class="muted">這次練了：${byMode.map(([k, c]) => `${MODES[k].icon} ${MODES[k].name} ${c}`).join('・')}</p>` : ''}
     ${top.length ? `<p><b>最常犯的錯誤：</b>${top.map(([t, c]) => `${esc(t)}（${c} 次）`).join('、')}</p>` : ''}
     ${missed.length ? `<h2>要再加強的句子</h2><div class="overflow"><table>
       <tr><th>中文</th><th>正確英文</th><th>你的回答</th></tr>
-      ${missed.map(x => `<tr><td>${esc(x.item.zh)}</td><td>${esc(x.item.en)}</td><td>${esc(x.answer || '（跳過）')}</td></tr>`).join('')}
+      ${missed.map(x => `<tr><td>${esc(x.item.zh)}</td><td>${esc(x.item.en)}</td><td>${esc(x.answer || '（跳過）')}${x.r.slow ? ` <span class="muted">⏱ 想了 ${x.r.rt.toFixed(1)} 秒</span>` : ''}</td></tr>`).join('')}
     </table></div>` : '<p>全部答對，太厲害了！</p>'}
     <div class="actions">
-      ${missed.length ? '<button class="btn primary" id="retryBtn">重練這次的錯題</button>' : ''}
+      ${missed.length ? `<button class="btn primary" id="retryBtn">${slowN ? '重練錯題和想比較久的' : '重練這次的錯題'}</button>` : ''}
       <button class="btn" id="homeBtn">回到首頁</button>
     </div>`;
   $('#quiz').classList.add('hidden');
@@ -270,6 +373,7 @@ function showSummary() {
 }
 function endSession() {
   cancelRecording();
+  stopRtClock();
   session = null;
   $('#quiz').classList.add('hidden');
   $('#summary').classList.add('hidden');

@@ -61,16 +61,31 @@ async function callBackend(fn, args) {
   return d.result;
 }
 
+function parseData(json) {
+  const parsed = JSON.parse(json || '{}');
+  const d = { lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [], settings: parsed.settings || {}, stats: parsed.stats || {} };
+  if (!d.stats.days) d.stats.days = {};
+  if (!d.settings.model || OLD_DEFAULT_MODELS.includes(d.settings.model)) d.settings.model = DEFAULT_MODEL;
+  return d;
+}
+// base：上次跟雲端同步時資料的摘要（js/sync.js），合併時用來分辨「這台多練的」和「另一台改的」
+// 從雲端讀來的資料，base 就是它自己；從這台裝置快取讀的，用快取裡存的 base（舊版快取沒有＝null）
+let base = null;
 function applyData(d) {
-  const parsed = JSON.parse(d.json || '{}');
-  db = { lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [], settings: parsed.settings || {}, stats: parsed.stats || {} };
-  if (!db.stats.days) db.stats.days = {};
-  if (!db.settings.model || OLD_DEFAULT_MODELS.includes(db.settings.model)) db.settings.model = DEFAULT_MODEL;
+  db = parseData(d.json);
+  base = 'base' in d ? d.base : syncBase(db);
+  rev = d.rev; hasKey = d.hasKey;
+}
+// 雲端有別的裝置存過的新版本：合併進目前的 db，不換掉 db 物件，練習中的題目才不會跟資料脫鉤
+function mergeRemote(d) {
+  const remote = parseData(d.json);
+  mergeData(db, remote, base);
+  base = syncBase(remote);
   rev = d.rev; hasKey = d.hasKey;
 }
 
 function cacheData() {
-  try { localStorage.setItem(DATA_KEY, JSON.stringify({ json: JSON.stringify(db), rev, hasKey })); } catch (e) {}
+  try { localStorage.setItem(DATA_KEY, JSON.stringify({ json: JSON.stringify(db), rev, hasKey, base })); } catch (e) {}
 }
 function readCache() {
   try { const c = JSON.parse(localStorage.getItem(DATA_KEY)); return c && c.json ? c : null; } catch (e) { return null; }
@@ -90,13 +105,15 @@ async function flush() {
   if (saving || !dirty) return;
   saving = true; dirty = false; failed = false;
   try {
-    const r = await run('saveData', JSON.stringify(db), rev);
-    if (r.ok) { rev = r.rev; cacheData(); }
+    const sent = JSON.stringify(db);
+    const r = await run('saveData', sent, rev);
+    if (r.ok) { rev = r.rev; base = syncBase(JSON.parse(sent)); cacheData(); }
     else {
-      applyData(await run('loadData'));
+      // 其他裝置剛存過：把雲端的新資料合併進來，再存回去（這台剛練的紀錄不會被丟掉）
+      mergeRemote(await run('loadData'));
+      dirty = true;
       cacheData();
-      toast('其他裝置剛更新過資料，已重新載入最新版本');
-      if (!session) { renderSetup(); renderLessons(); }
+      if (!session && !car && !chat) refreshTab();
     }
   } catch (e) {
     // 失敗時只排一次 5 秒後重試；不能走 save()，否則離線時每 0.6 秒就重試一次，重試還會越疊越多
@@ -135,6 +152,7 @@ const EXTRACT_PROMPT = `你會收到一篇雙語（英文＋中文）課程內�
 - 英文保持原文，不要改寫。
 - 有對應中文就用課文的中文；沒有的話請翻成自然的繁體中文。
 - 依課文順序。
+- 長課文會分段送來：內容如果標成【前文】【要整理的內容】【後文】，只從【要整理的內容】抽句子；前文、後文只用來找對應的中文翻譯。
 只輸出 JSON 陣列：[{"en":"...","zh":"..."}]`;
 
 const GRADE_RULES = `- 標準是「意思正確，而且英文文法正確、自然」，不要求跟課文原句一模一樣。學生的說法若也正確自然，verdict 給 correct，並在 note 說明跟原句的差別。
@@ -197,6 +215,47 @@ ${PRON_RULES}
 只輸出 JSON：
 {"heard":"","good":"",${PRON_JSON},"practice":[""]}`;
 
+// ---------- 情境反應 ----------
+// 把課文句子變成生活情境題：看到情境（有時對方先說一句），自己判斷當下該說什麼
+const SCENE_PROMPT = `你是英文家教，要幫台灣的成人學生把課文句子變成「生活情境題」：學生看到一個情境，要自己判斷當下該說什麼英文。你會收到幾個英文句子（附中文和 id），請替每一句設計一個真實生活中會遇到的情境，讓這句英文剛好是很自然的一句話。
+規則：
+- scene：一句繁體中文，說出在哪裡、發生什麼事（例如「你在公司茶水間，同事看你一臉沒睡飽」）。不要出現這句英文的翻譯。
+- who：對方是誰（繁體中文，例如「同事」）；沒有對方（留言、自言自語）就留空。
+- cue：對方先說的一句英文，日常、簡短，讓學生很自然地接這句話；沒有對方就留空。
+- goal：一句繁體中文，說出學生「想表達什麼」，描述目的就好，不要逐字翻譯課文句子（例如課文是 "I stayed up late last night."，goal 寫「解釋你昨晚很晚才睡」）。
+- 情境要多樣：工作、購物、餐廳、交通、朋友、家人、旅行、看醫生等，不要每句都一樣。
+- 用 id 對應收到的句子，每一句都要有。
+只輸出 JSON：{"items":[{"id":"","scene":"","who":"","cue":"","goal":""}]}`;
+
+const SCENE_RULES = `情境題另外的規則（和上面不同時，以這裡為準）：
+- 標準是「在這個情境說得通、有達到學生想表達的意思、英文自然」，不用跟課文的參考說法一樣。換個說法但合適，verdict 給 correct，並在 note 說明跟參考說法的差別。上面規則裡的「課文原句」就是課文的參考說法。
+- verdict：correct＝說得通、意思有到、沒有文法錯誤；partial＝意思有到，但有文法、用字錯誤，或語氣不太合適；wrong＝答非所問、沒有達到想表達的意思，或幾乎沒答。
+- tone：一句繁體中文，說這樣說在這個情境的語氣合不合適（例如剛好、太直接、太正式、不夠禮貌），不合適時說可以怎麼調整。
+- natural：1～2 個母語人士在這個情境最可能說的話（跟參考說法、corrected 都不同的才列）。`;
+
+const SCENE_AUDIO_PROMPT = `你是專業的英語口說教練，學生是台灣的成人學習者，母語是中文。這是「情境反應」練習：學生看到一個生活情境（有時對方先說了一句英文），要自己判斷當下該說什麼，用說的回答。你會收到情境、學生想表達的意思、課文的參考說法，以及學生的錄音。請仔細聽，給具體、可以照著練的回饋。
+
+步驟：
+1. heard：逐字寫下你聽到的英文。講錯、唸錯的地方照實寫，不要幫他修正；聽不清楚的字寫成 (?)。完全聽不到英文就留空字串。
+
+2. 用 heard 批改：
+${GRADE_RULES}
+${SCENE_RULES}
+
+3. pronunciation（說明全部用繁體中文，音標用 KK 音標，不要出現中文、英文以外的文字）：
+${PRON_RULES}
+
+4. ${PRACTICE_RULE}
+
+只輸出 JSON：
+{"heard":"",${GRADE_JSON},"tone":"",${PRON_JSON},"practice":[""]}`;
+
+const SCENE_GRADE_PROMPT = `你是英文家教，學生是台灣的成人學習者。這是「情境反應」練習：學生看到一個生活情境，要自己判斷當下該說什麼英文，這次用打字回答。請批改，給具體、可以照著改的回饋。
+規則：
+${GRADE_RULES}
+${SCENE_RULES}
+只輸出 JSON：{${GRADE_JSON},"tone":""}`;
+
 // ---------- 分頁 ----------
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(name) {
@@ -206,4 +265,12 @@ function showTab(name) {
   if (name === 'progress') renderProgress();
   if (name === 'lessons') { renderLessons(); if (loaded && !driveGroups && folderList().length) loadFolders(); }
   if (name === 'settings') renderSettings();
+}
+// 背景同步完重畫目前的分頁。使用者正在填東西時不重畫，免得打到一半的字被清掉：
+// 游標在輸入框、下拉選單裡，或在設定頁（那裡的欄位都是自己填的，合併不會改到）
+function refreshTab() {
+  const tab = (document.querySelector('nav button.on') || {}).dataset.tab || 'practice';
+  const a = document.activeElement;
+  if (tab === 'settings' || (a && a.matches && a.matches('input, textarea, select') && a.closest('#tab-' + tab))) return;
+  showTab(tab);
 }

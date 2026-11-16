@@ -280,8 +280,24 @@ function geminiReply(obj) {
 
   t.queue([{ code: 503, body: {} }, { code: 503, body: {} }]);
   throws(() => t.env.gemini('s', 'u', 'm'), /忙線/, '一直忙線時給中文訊息');
-  t.queue([{ code: 429, body: { error: { message: 'quota' } } }]);
+  t.fetches.length = 0;
+  t.queue([{ code: 429, body: { error: { message: 'quota' } } }, { code: 429, body: { error: { message: 'quota' } } }]);
   throws(() => t.env.gemini('s', 'u', 'm'), /超過免費額度/, '429 給額度訊息');
+  ok(t.fetches.length === 2 && /gemini-3\.5-flash-lite:/.test(t.fetches[1].url), '429 時先改用 lite（免費額度每個模型分開算）');
+  t.fetches.length = 0;
+  t.queue([{ code: 429, body: { error: { message: 'quota' } } }, geminiReply({ ok: 'lite' })]);
+  ok(t.env.gemini('s', 'u', 'gemini-3.8-flash').ok === 'lite', '3.8 額度用完時改用 lite，不讓使用者看到錯誤');
+  t.fetches.length = 0; t.sleeps.length = 0;
+  t.queue([{ code: 429, body: { error: { message: 'quota' } } }]);
+  throws(() => t.env.gemini('s', 'u', 'gemini-3.5-flash-lite'), /超過免費額度/, 'lite 本身 429 直接回報');
+  ok(t.fetches.length === 1 && t.sleeps.length === 0, 'lite 429 不空等重試同一個');
+  t.fetches.length = 0;
+  t.queue([{ code: 500, body: { error: { message: 'Internal' } } }, geminiReply({ ok: 500 })]);
+  ok(t.env.gemini('s', 'u', 'gemini-3.5-flash-lite').ok === 500 && t.fetches.length === 2, '500 暫時錯誤會再試一次');
+  t.queue([{ code: 502, body: {} }, { code: 504, body: {} }]);
+  throws(() => t.env.gemini('s', 'u', 'm'), /忙線/, '一直 5xx 時給忙線訊息');
+  t.queue([{ code: 200, body: { candidates: [{ content: { parts: [{ text: '{"items":[{"en":"I went' }] } }] } }]);
+  throws(() => t.env.gemini('s', 'u', 'm'), /回應不完整/, '被截斷的 JSON 給中文訊息');
   t.queue([{ code: 404, body: { error: { message: 'no model' } } }]);
   throws(() => t.env.gemini('s', 'u', 'm'), /模型名稱有問題/, '404 給模型訊息');
   t.queue([{ code: 200, body: { candidates: [{ content: { parts: [] } }] } }]);
@@ -387,7 +403,222 @@ function geminiReply(obj) {
   ok(wav.readInt16LE(46) === 32767 && wav.readInt16LE(48) === -32768 && wav.readInt16LE(50) === 32767, '音量超出範圍會被截斷');
   const big = new Uint8Array(100000).map((_, i) => i % 256);
   ok(w.bytesToBase64(big) === Buffer.from(big).toString('base64'), '大檔案轉 base64 正確');
+
+  // 複習排程：題型上限內答對升階；已到上限答對時，到期的句子也要往後排，不能一直留在待複習
+  const s = { DAY: 864e5, INTERVALS: [0, 1, 2, 4, 7, 15, 30], save() {} };
+  vm.createContext(s);
+  vm.runInContext(fnSrc('schedule') + '\nthis.schedule = schedule;', s);
+  const now = Date.now();
+  const a = { box: 0, due: 0, attempts: 0, correct: 0 };
+  s.schedule(a, 'correct', 'x', 1);
+  ok(a.box === 1 && a.due >= now + 864e5 - 1000, '聽力答對：0 → 1 階，隔天複習');
+  const hi = { box: 4, due: now - 1000, attempts: 5, correct: 4 };
+  s.schedule(hi, 'correct', 'x', 1);
+  ok(hi.box === 4 && hi.due > now, '已超過題型上限：階段不變，但不再是到期狀態');
+  const later = { box: 5, due: now + 10 * 864e5, attempts: 5, correct: 5 };
+  s.schedule(later, 'correct', 'x', 1);
+  ok(later.due === now + 10 * 864e5 || later.due > now + 9 * 864e5, '還沒到期的句子不會被提早');
+  const bad = { box: 4, due: now + 864e5, attempts: 5, correct: 4 };
+  s.schedule(bad, 'wrong', 'x', 6);
+  ok(bad.box === 0 && bad.due <= Date.now(), '答錯回到第 0 階，馬上再練');
+  // 答對但想太久（超過開口目標）：不升級、隔天再練、不算錯題
+  const slow = { box: 4, due: now - 1000, attempts: 5, correct: 4, last: 'correct' };
+  s.schedule(slow, 'slow', 'x', 6);
+  ok(slow.box === 4 && slow.due >= now + 864e5 - 1000 && slow.due < now + 2 * 864e5, '答對但太慢：階段不變，隔天再練');
+  ok(slow.last === 'correct' && slow.correct === 5, '答對但太慢：算答對，不會跑進錯題');
+
+  // 說話偵測：模擬麥克風音量，每 50 毫秒一格
+  const vsrc = js.match(/const VAD = .*;/)[0] + '\n' + fnSrc('vadStep') + '\nthis.vadStep = vadStep;';
+  const v = {}; vm.createContext(v); vm.runInContext(vsrc, v);
+  const run = segs => {   // segs：[[毫秒, 音量], ...]，回傳發生的事和時間
+    const st = {}, evs = [];
+    let t = 0;
+    for (const [ms, lv] of segs) for (let k = 0; k < ms; k += 50) { t += 50; const ev = v.vadStep(st, lv, 50, t); if (ev) evs.push([ev, t, st.onset]); }
+    return evs;
+  };
+  const quiet = 0.003, talk = 0.2;
+  let evs = run([[1800, quiet], [1500, talk], [700, quiet], [800, talk], [2500, quiet]]);
+  ok(evs[0][0] === 'onset' && Math.abs(evs[0][2] - 1850) <= 60, '開口時間抓得到（第 1.8 秒開口）：' + evs[0][2]);
+  // 最後一個字在第 4.8 秒說完（1.8＋1.5＋0.7＋0.8）
+  ok(evs.length >= 2 && evs[1][0] === 'end' && evs[1][1] >= 4800 + 2000 && evs[1][1] <= 4800 + 2100, '說完安靜 2 秒才停：' + (evs[1] || [])[1]);
+  ok(!evs.some(e => e[0] === 'end' && e[1] < 4800), '句子中間停 0.7 秒想字，不會被切掉');
+  evs = run([[21000, quiet]]);
+  ok(evs[0] && evs[0][0] === 'nospeech' && evs[0][1] === 20000, '20 秒都沒開口就停下來（第一次出現就停）');
+  evs = run([[500, quiet], [100, talk], [1000, quiet]]);
+  ok(!evs.length, '0.1 秒的雜音（咳嗽、碰到手機）不算開口');
+  evs = run([[1000, 0.04], [1000, 0.2], [2100, 0.04]]);
+  ok(evs[0] && evs[0][0] === 'onset' && evs[1] && evs[1][0] === 'end', '背景比較吵（例如車上）也分得出說話和安靜');
+
+  // 口說的題型順序：新句子 → 跟讀；練過 → 看中文說英文；熟悉（第 3 階以上）而且有情境 → 情境反應
+  const mm = { canRecord: () => true }; vm.createContext(mm);
+  vm.runInContext(fnSrc('modeFor') + '\nthis.modeFor = modeFor;', mm);
+  const scn = { scene: '在咖啡店', goal: '點一杯拿鐵', cue: 'Hi, what can I get you?' };
+  ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c' }, 'oral') === 'shadow', '口說：新句子先跟讀');
+  ok(mm.modeFor({ attempts: 2, box: 1, en: 'a b c' }, 'oral') === 'speak', '口說：練過的看中文說英文');
+  ok(mm.modeFor({ attempts: 5, box: 3, en: 'a b c', scene: scn }, 'oral') === 'scene', '口說：熟悉的改成情境反應');
+  ok(mm.modeFor({ attempts: 5, box: 3, en: 'a b c' }, 'oral') === 'speak', '情境還沒準備好：先用看中文說英文');
+  ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c', scene: scn }, 'scene') === 'scene', '指定情境反應：每句都用情境');
+  mm.canRecord = () => false;
+  ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c' }, 'oral') === 'speak', '不能錄音的瀏覽器：跟讀改成看中文說英文');
 }
+
+// ---------- 兩台裝置的資料合併（js/sync.js） ----------
+{
+  const m = {};
+  vm.createContext(m);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/sync.js'), 'utf8') + '\nthis.syncBase = syncBase; this.mergeData = mergeData;', m);
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const item = (id, en, extra) => Object.assign({ id, en, zh: '中' + id, box: 0, due: 0, attempts: 0, correct: 0, last: null, lastAnswer: '', lastAt: 0 }, extra);
+  const start = {
+    lessons: [{ id: 'L1', title: 'Unit 1', items: [item('a', 'A.'), item('b', 'B.'), item('c', 'C.')] }, { id: 'L2', title: 'Unit 2', items: [item('d', 'D.')] }],
+    settings: { model: 'x', folders: ['f1'] },
+    stats: { goal: 10, days: { '2026-11-10': { n: 3, ok: 2, err: { 冠詞: 1 }, car: 0 } }, letters: { '2026-11-09': { text: 'hi', read: false } } }
+  };
+  const b = m.syncBase(start);
+  const local = clone(start), remote = clone(start);
+  // 這台：練了 a、今天多 2 句、加了一課 L3、刪掉 L2、改了 b 的中文、看過教練信、改了每日目標
+  Object.assign(local.lessons[0].items[0], { box: 1, attempts: 1, correct: 1, last: 'correct', lastAt: 100 });
+  local.lessons[0].items[1].zh = '我改的';
+  local.lessons.push({ id: 'L3', title: '新課', items: [item('e', 'E.')] });
+  local.lessons = local.lessons.filter(l => l.id !== 'L2');
+  local.stats.days['2026-11-10'] = { n: 5, ok: 3, err: { 冠詞: 2 }, car: 0 };
+  local.stats.letters['2026-11-09'].read = true;
+  local.stats.goal = 15;
+  // 另一台：練了 c、同一天多 4 句、a 比較早練過一次、刪掉 b 以外沒動、新增句子 f、改了設定
+  Object.assign(remote.lessons[0].items[2], { box: 2, attempts: 2, lastAt: 200 });
+  Object.assign(remote.lessons[0].items[0], { box: 0, attempts: 1, last: 'wrong', lastAt: 50 });
+  remote.lessons[0].items.push(item('f', 'F.'));
+  remote.stats.days['2026-11-10'] = { n: 7, ok: 4, err: { 冠詞: 1, 時態: 2 }, car: 0 };
+  remote.stats.days['2026-11-11'] = { n: 2, ok: 2, err: {}, car: 600 };
+  remote.settings.folders = ['f1', 'f2'];
+
+  const keepA = local.lessons[0].items[0], keepL1 = local.lessons[0];
+  const out = m.mergeData(local, remote, b);
+  const L1 = out.lessons.find(l => l.id === 'L1'), get = id => L1.items.find(x => x.id === id);
+  ok(out === local && L1 === keepL1 && get('a') === keepA, '合併沿用這台的物件（練習中的題目不會跟資料脫鉤）');
+  ok(get('a').box === 1 && get('a').last === 'correct', '同一句兩邊都練過：比較新的紀錄贏（這台）');
+  ok(get('c').box === 2 && get('c').attempts === 2, '同一句兩邊都練過：比較新的紀錄贏（另一台）');
+  ok(get('b').zh === '我改的', '這台改的句子文字保留');
+  ok(get('f'), '另一台新增的句子留下');
+  ok(out.lessons.some(l => l.id === 'L3'), '這台新增的課文留下');
+  ok(!out.lessons.some(l => l.id === 'L2'), '這台刪掉的課文不會被另一台的資料救回來');
+  const d10 = out.stats.days['2026-11-10'];
+  ok(d10.n === 9 && d10.ok === 5, '同一天兩台都練：句數相加（3＋這台多 2＋另一台多 4）');
+  ok(d10.err.冠詞 === 2 && d10.err.時態 === 2, '錯誤次數也相加');
+  ok(out.stats.days['2026-11-11'].car === 600 && out.stats.days['2026-11-11'].n === 2, '只有另一台練的那天也留下');
+  ok(out.stats.letters['2026-11-09'].read === true, '教練信任一邊看過就算看過');
+  ok(out.stats.goal === 15, '這台改的每日目標保留');
+  ok(JSON.stringify(out.settings.folders) === '["f1","f2"]', '這台沒改設定：用另一台的');
+
+  // 另一台刪掉這台沒動的課文 → 不留；另一台改了句子文字、這台沒改 → 用另一台的
+  const l2 = clone(start), r2 = clone(start);
+  r2.lessons = r2.lessons.filter(l => l.id !== 'L2');
+  r2.lessons[0].items[1].en = 'Bee.';
+  r2.lessons[0].title = 'Unit One';
+  m.mergeData(l2, r2, m.syncBase(start));
+  ok(!l2.lessons.some(l => l.id === 'L2'), '另一台刪掉的課文不留');
+  ok(l2.lessons[0].items[1].en === 'Bee.' && l2.lessons[0].title === 'Unit One', '這台沒改的文字、標題用另一台的');
+
+  // 沒有 base（舊版快取）：不知道哪些是新練的，只取大的，不會重複加
+  const l3 = clone(start), r3 = clone(start);
+  l3.stats.days['2026-11-10'].n = 6;
+  r3.stats.days['2026-11-10'].n = 4;
+  m.mergeData(l3, r3, null);
+  ok(l3.stats.days['2026-11-10'].n === 6 && l3.lessons.length === 2, '沒有 base 時每項取大的');
+  const dd = l3.stats.days['2026-11-10'];
+  ok(typeof dd.car === 'number' && dd.err && typeof dd.ok === 'number', '合併後每天的紀錄欄位齊全');
+
+  // 開口時間、情境也要跟著同步
+  const l4 = clone(start), r4 = clone(start), b4 = m.syncBase(start);
+  l4.stats.days['2026-11-10'].rt = 6.5; l4.stats.days['2026-11-10'].rtn = 3;
+  r4.stats.days['2026-11-10'].rt = 2.0; r4.stats.days['2026-11-10'].rtn = 1;
+  r4.lessons[0].items[0].scene = { scene: '在咖啡店', goal: '點拿鐵', n: 0 };
+  m.mergeData(l4, r4, b4);
+  ok(l4.stats.days['2026-11-10'].rtn === 4 && Math.abs(l4.stats.days['2026-11-10'].rt - 8.5) < 1e-9, '兩台的開口時間紀錄相加');
+  ok(l4.lessons[0].items[0].scene && l4.lessons[0].items[0].scene.goal === '點拿鐵', '另一台設計的情境同步過來');
+
+  // 匯入備份預設合併、取代要另外按
+  const settingsJs = fs.readFileSync(path.join(root, 'js/settings.js'), 'utf8');
+  ok(/mergeData\(db, \{ lessons/.test(settingsJs) && /db\.settings = keepSettings/.test(settingsJs), '匯入備份是合併，而且不會蓋掉現在的設定');
+
+  // 前端：衝突時合併，不再整份換掉
+  const core = fs.readFileSync(path.join(root, 'js/core.js'), 'utf8');
+  ok(/mergeRemote\(await run\('loadData'\)\)/.test(core) && !/applyData\(await run\('loadData'\)\)/.test(core), '存檔衝突時合併雲端資料，不丟掉這台的紀錄');
+}
+
+// ---------- 長課文分段整理（js/lessons.js） ----------
+(async () => {
+  const src = fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8');
+  const grab = re => src.match(re)[0];
+  const calls = [];
+  let failPart = 0, failTimes = 0;
+  const L = {
+    EXTRACT_PROMPT: 'P', uid: (() => { let n = 0; return () => 'id' + n++; })(), setTimeout: f => f(),
+    // 假的 Gemini：把「要整理的內容」每一行當成一句英文
+    gemini: async (sys, input) => {
+      calls.push(input);
+      const main = /【要整理的內容】\n([\s\S]*?)(\n\n【後文|$)/.exec(input);
+      const body = main ? main[1] : input;
+      const no = +(/^S(\d+)/m.exec(body) || [])[1];
+      if (failPart && body.includes('S' + failPart + ' ') && failTimes > 0) { failTimes--; throw new Error('Gemini 目前忙線，請過一下再按一次'); }
+      return body.split('\n').filter(Boolean).map(l => ({ en: l.trim(), zh: '中' + no }));
+    }
+  };
+  vm.createContext(L);
+  vm.runInContext([grab(/function splitLesson\([\s\S]*?\n}/), grab(/function joinParts\([\s\S]*?\n}/), grab(/async function extractItems\([\s\S]*?\n}/),
+    grab(/function newItem\([\s\S]*?\n}/), 'const extractMemo = new Map();',
+    'this.splitLesson = splitLesson; this.joinParts = joinParts; this.extractItems = extractItems; this.extractMemo = extractMemo;'].join('\n'), L);
+
+  const short = L.splitLesson('Hello.\n你好。');
+  ok(short.length === 1 && short[0].before === '' && short[0].after === '', '短課文不分段');
+  const lines = Array.from({ length: 120 }, (_, i) => `S${i} ` + 'word '.repeat(9) + '.');
+  const text = lines.join('\n');
+  const parts = L.splitLesson(text);
+  ok(parts.length >= 3 && parts.every(p => p.main.length <= 2500), '長課文切成幾段，每段不超過 2500 字：' + parts.length + ' 段');
+  ok(parts.map(p => p.main).join('\n') === text, '照行切，內容一個字都沒少、順序不變');
+  ok(parts[1].before === parts[0].main.slice(-300) && parts[0].after === parts[1].main.slice(0, 300), '每段附上前後文，跨段的中文翻譯找得到');
+  const oneLine = L.splitLesson(Array.from({ length: 200 }, (_, i) => `Sentence number ${i} is here.`).join(' '));
+  ok(oneLine.length >= 2 && oneLine.every(p => p.main.length <= 2500), '沒有換行的一大段，照句號切開');
+
+  const j = L.joinParts([[{ en: 'A.' }, { en: 'B.' }, { en: 'C.' }], [{ en: 'c' }, { en: 'D.' }, { en: 'D.' }]]);
+  ok(j.map(x => x.en).join('|') === 'A.|B.|C.|D.|D.', '段落交界重複的句子略過；同一段裡刻意重複的（對話）保留');
+  let threw = '';
+  try { L.joinParts([[], []]); } catch (e) { threw = e.message; }
+  ok(/沒有找到英文句子/.test(threw), '整份都沒有句子時給中文訊息');
+
+  // 中途一段一直失敗：給第幾段的訊息；再按一次只重做失敗的那段
+  calls.length = 0;
+  failPart = 40; failTimes = 2;
+  const prog = [];
+  let err = '';
+  try { await L.extractItems(text, (d, t) => prog.push(d + '/' + t)); } catch (e) { err = e.message; }
+  const total = parts.length, bad = parts.findIndex(p => p.main.includes('S40 ')) + 1;
+  ok(new RegExp(`第 ${bad}／${total} 段整理失敗`).test(err) && /再按一次會接著整理/.test(err), '有一段失敗時說是第幾段、可以再按一次：' + err);
+  ok(prog[0] === '0/' + total, '一開始就顯示共幾段');
+  const firstCalls = calls.length;
+  calls.length = 0;
+  const items = await L.extractItems(text);
+  ok(calls.length < firstCalls && calls.length >= 1, `再按一次時已經好的段落不重做（第二次呼叫 ${calls.length} 次）`);
+  ok(items.length === 120 && items[0].en.startsWith('S0 ') && items[119].en.startsWith('S119 '), '全部 120 句都整理出來，順序正確');
+  ok(calls.every(c => /【要整理的內容】/.test(c)), '分段時標出要整理的內容和前後文');
+  ok(L.extractMemo.size === 0, '全部成功後清掉暫存，之後重新匯入會重新整理');
+
+  // 暫時錯誤自動再試一次，不用使用者按
+  calls.length = 0; failPart = 0;
+  failPart = 3; failTimes = 1;
+  const again = await L.extractItems(text);
+  ok(again.length === 120, '某段第一次忙線，自動再試一次就成功');
+
+  calls.length = 0; failPart = 0;
+  await L.extractItems('Hello.\n你好。');
+  ok(calls.length === 1 && calls[0] === 'Hello.\n你好。', '短課文照原本的方式送，不加標記');
+
+  // 金鑰問題不重試
+  calls.length = 0;
+  L.gemini = async () => { calls.push(1); throw new Error('金鑰或模型名稱有問題：bad'); };
+  try { await L.extractItems('Hi.'); } catch (e) {}
+  ok(calls.length === 1, '金鑰錯誤不重試');
+})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => finishTests());
 
 // ---------- 安裝到手機桌面 ----------
 {
@@ -410,5 +641,8 @@ function geminiReply(obj) {
   ok(/req\.method !== 'GET'/.test(sw) && /origin !== location\.origin/.test(sw), 'sw.js 不碰後端呼叫');
 }
 
-console.log(`\n通過 ${pass}／失敗 ${fail}`);
-process.exit(fail ? 1 : 0);
+// 分段整理的測試是非同步的，等它跑完再印結果
+function finishTests() {
+  console.log(`\n通過 ${pass}／失敗 ${fail}`);
+  process.exit(fail ? 1 : 0);
+}

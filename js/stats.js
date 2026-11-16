@@ -65,6 +65,8 @@ function logAnswer(r) {
   list(r.errors).forEach(e => { const t = e.type || '其他'; s.err[t] = (s.err[t] || 0) + 1; });
   // 發音分數：pr＝總分、prn＝次數，給「進度」畫趨勢
   if (r.pronunciation) { s.pr = (s.pr || 0) + clampScore(r.pronunciation.score); s.prn = (s.prn || 0) + 1; }
+  // 開口時間：rt＝總秒數、rtn＝次數，給「進度」畫反應速度的趨勢
+  if (r.rt != null) { s.rt = Math.round(((s.rt || 0) + r.rt) * 10) / 10; s.rtn = (s.rtn || 0) + 1; }
 }
 function goal() { return +db.stats.goal || 10; }
 
@@ -124,7 +126,7 @@ $('#todayBtn').onclick = () => {
     p.overflow.forEach((it, i) => { it.due = keyTime(addDays(today, 1 + Math.floor(i / goal()))); });
     save();
   }
-  startSession(p.queue);
+  startSession(p.queue, todayType());
 };
 
 // 最近 12 週，一欄一週（星期一在最上面）
@@ -169,6 +171,14 @@ function cheers(sess) {
   const worst = Object.entries(past).sort((x, y) => y[1] - x[1])[0];
   if (worst && worst[1] >= 3 && res.length >= 3 && !res.some(x => list(x.r.errors).some(e => (e.type || '其他') === worst[0])))
     out.push(`👏 這週最常錯的「${worst[0]}」（${worst[1]} 次），這次一次都沒錯！`);
+  // 開口變快了：跟過去 7 天的平均比（只跟自己比，至少要有幾次紀錄才比）
+  const timed = res.filter(x => x.r && x.r.rt != null);
+  if (timed.length >= 3) {
+    let ps = 0, pn = 0;
+    for (let i = 1; i <= 7; i++) { const d = dayStat(addDays(today, -i)); ps += d.rt || 0; pn += d.rtn || 0; }
+    const avg = timed.reduce((x, y) => x + y.r.rt, 0) / timed.length;
+    if (pn >= 5 && avg <= ps / pn - 0.3) out.push(`⚡ 這次平均 ${avg.toFixed(1)} 秒就開口，比最近一週快了 ${(ps / pn - avg).toFixed(1)} 秒！`);
+  }
   if (!out.length) out.push(`💪 完成 ${res.length} 句，每一句都在累積。`);
   return out;
 }

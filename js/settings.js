@@ -9,8 +9,15 @@ function renderSettings() {
   $('#model').value = db.settings.model || DEFAULT_MODEL;
   $('#audioMode').value = AUDIO_MODELS[db.settings.audioMode] ? db.settings.audioMode : 'detail';
   $('#goal').value = String(goal());
+  $('#todayType').value = todayType();
+  $('#autoRec').value = autoRec() ? '1' : '0';
+  $('#rtTarget').value = String(rtTarget());
   renderPerf();
 }
+// 口說練習的設定：選了就生效，不用另外按儲存
+$('#todayType').onchange = () => { db.settings.todayType = $('#todayType').value; save(); toast('已更新：首頁的今天練習'); };
+$('#autoRec').onchange = () => { db.settings.autoRec = $('#autoRec').value === '1'; save(); toast(autoRec() ? '已改成自動錄音' : '已改成手動錄音'); };
+$('#rtTarget').onchange = () => { db.settings.rtTarget = +$('#rtTarget').value; save(); toast(rtTarget() ? `開口目標：${rtTarget()} 秒` : '開口時間不限時'); };
 const PERF_NAMES = { loadData: '讀取雲端資料（背景）', saveData: '存到雲端（背景，不用等）', tts: '語音（第一次，經過雲端）', 'tts:zh': '中文語音（開車聽）',
   'tts（這台裝置）': '語音（已存在這台裝置）', listDriveFiles: '讀取雲端硬碟資料夾', getDriveText: '讀取課文檔案', setApiKey: '儲存金鑰' };
 function perfName(k) {
@@ -50,19 +57,40 @@ $('#exportBtn').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' }));
   a.download = '英文家教備份-' + new Date().toISOString().slice(0, 10) + '.json';
-  a.click(); URL.revokeObjectURL(a.href);
+  a.click();
+  // iPhone Safari 下載要一點時間，馬上收回網址會下載失敗
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 };
-$('#importBtn').onclick = () => $('#importFile').click();
+// 匯入備份預設「合併」：目前的資料都留著，不會因為匯入舊備份就把新練的蓋掉
+// 「整份取代」是還原用的，另外一個按鈕，而且要再確認一次
+let importReplace = false;
+$('#importBtn').onclick = () => { importReplace = false; $('#importFile').click(); };
+$('#replaceBtn').onclick = () => { importReplace = true; $('#importFile').click(); };
 $('#importFile').onchange = async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
   try {
-    const d = JSON.parse(await file.text());
-    if (!Array.isArray(d.lessons)) throw new Error('檔案格式不對');
-    if (!confirm(`匯入 ${d.lessons.length} 篇課文，會取代目前的課文與紀錄。確定？`)) return;
-    db.lessons = d.lessons;
-    if (d.stats && d.stats.days) db.stats = d.stats;
-    save(); toast('匯入完成');
+    let d;
+    try { d = JSON.parse(await file.text()); } catch (x) { throw new Error('這不是英文家教的備份檔（要選 .json 檔）'); }
+    if (!d || !Array.isArray(d.lessons)) throw new Error('這不是英文家教的備份檔');
+    const lessons = d.lessons.filter(l => l && Array.isArray(l.items));
+    lessons.forEach(l => { if (!l.id) l.id = uid(); l.items.forEach(it => { if (!it.id) it.id = uid(); }); });
+    const n = lessons.length, sentences = lessons.reduce((s, l) => s + l.items.length, 0);
+    if (importReplace) {
+      if (!confirm(`用備份（${n} 篇課文、${sentences} 句）取代目前全部的課文和練習紀錄？\n\n目前的資料會被蓋掉。不確定的話，先按「取消」，再按「匯出備份」留一份。`)) return;
+      db.lessons = lessons;
+      if (d.stats && d.stats.days) db.stats = d.stats;
+      save(); toast(`已用備份取代：${n} 篇課文`);
+      return;
+    }
+    if (!confirm(`把備份的 ${n} 篇課文（${sentences} 句）合併進來？\n\n目前的課文和練習紀錄都會留著；同一句兩邊都練過，用比較新的紀錄。`)) return;
+    const keepSettings = db.settings, keepGoal = db.stats.goal, before = db.lessons.length;
+    mergeData(db, { lessons, settings: {}, stats: d.stats || {} }, null);
+    db.settings = keepSettings;   // 舊備份的設定（例如舊的模型名稱）不要蓋掉現在的
+    if (keepGoal !== undefined) db.stats.goal = keepGoal;
+    save();
+    const added = db.lessons.length - before;
+    toast(added ? `合併完成：新增 ${added} 篇課文，原本的都還在` : '合併完成：備份裡的課文原本就有了，已更新練習紀錄');
   } catch (err) { toast('匯入失敗：' + err.message); }
 };
 
@@ -80,7 +108,7 @@ $('#connectBtn').onclick = async () => {
 // 打開 App：這台裝置有上次的資料就先顯示，馬上能用；雲端的資料在背景讀，有更新再換上
 async function connect() {
   const cached = readCache();
-  if (cached) { applyData(cached); startUI(); }
+  if (cached) { applyData(Object.assign({ base: null }, cached)); startUI(); }
   else $('#loading').classList.remove('hidden');
   return syncFromServer(!!cached);
 }
@@ -105,13 +133,14 @@ async function syncFromServer(quick) {
     toast(e.message);
     return false;
   }
-  if (!quick || d.rev !== rev) {
-    // 雲端比這台裝置新（別的裝置練過）：以雲端為準
-    if (quick && dirty) toast('其他裝置有更新，已換成最新的資料');
+  if (!quick) {
     dirty = false;
     applyData(d);
-    if (!quick) startUI();
-    else if (!session && !car && !chat) showTab((document.querySelector('nav button.on') || {}).dataset.tab || 'practice');
+    startUI();
+  } else if (d.rev !== rev) {
+    // 雲端比這台裝置新（別的裝置練過）：合併，這台剛練的也留著；練習中的題目不受影響
+    mergeRemote(d);
+    if (!session && !car && !chat) refreshTab();
   } else hasKey = d.hasKey;
   loaded = true;
   cacheData();

@@ -6,7 +6,7 @@ $('#addBtn').onclick = async () => {
   const btn = $('#addBtn');
   btn.disabled = true; btn.textContent = 'Gemini 整理中…';
   try {
-    const items = await extractItems(text);
+    const items = await extractItems(text, (done, total) => { btn.textContent = progressLabel(done, total); });
     const title = $('#newTitle').value.trim() || '課文 ' + (db.lessons.length + 1);
     db.lessons.push({ id: uid(), title, created: Date.now(), items });
     save();
@@ -19,13 +19,75 @@ $('#addBtn').onclick = async () => {
     btn.disabled = false; btn.textContent = '用 Gemini 整理成練習句';
   }
 };
-async function extractItems(text) {
-  const arr = await gemini(EXTRACT_PROMPT, text);
-  const items = (Array.isArray(arr) ? arr : arr.items || [])
-    .filter(x => x && x.en && x.zh)
-    .map(x => newItem(String(x.en).trim(), String(x.zh).trim()));
-  if (!items.length) throw new Error('沒有找到英文句子，請確認內容');
-  return items;
+// 長課文分段：一次送太長，Gemini 要很久（Apps Script 等約一分鐘就斷線）、回應也容易被截斷
+// 照行切，一段約 size 字；超過 size 的一行再照句號切。每段附上前後各 ctx 字，英文和中文剛好被切開時也找得到翻譯
+function splitLesson(text, size = 2500, ctx = 300) {
+  const pieces = [];
+  text.split('\n').forEach(line => {
+    if (line.length <= size) pieces.push(line);
+    else (line.match(/[^.!?。！？]+[.!?。！？]*\s*/g) || [line]).forEach(s => pieces.push(s));
+  });
+  const mains = [];
+  let cur = '';
+  pieces.forEach(p => {
+    if (cur.trim() && cur.length + p.length + 1 > size) { mains.push(cur); cur = ''; }
+    cur += (cur ? '\n' : '') + p;
+  });
+  if (cur.trim()) mains.push(cur);
+  return mains.map((main, i) => ({ main, before: i ? mains[i - 1].slice(-ctx) : '', after: i < mains.length - 1 ? mains[i + 1].slice(0, ctx) : '' }));
+}
+const progressLabel = (done, total) => total > 1 ? `Gemini 整理中…（${done}/${total} 段）` : 'Gemini 整理中…';
+// 整理好的段落先記著：中途哪一段失敗，再按一次時已經好的段落直接用，不用重等、也不耗額度
+const extractMemo = new Map();
+async function extractItems(text, onProgress) {
+  const parts = splitLesson(text), total = parts.length;
+  const keyOf = p => p.before + '\u0000' + p.main + '\u0000' + p.after;
+  const tag = (label, s) => s ? `【${label}，只用來找對應的中文，不要從這裡抽句子】\n${s}\n\n` : '';
+  const one = async p => {
+    const key = keyOf(p);
+    if (extractMemo.has(key)) return extractMemo.get(key);
+    const input = total === 1 ? p.main : `${tag('前文', p.before)}【要整理的內容】\n${p.main}\n\n${tag('後文', p.after)}`.trim();
+    let arr;
+    try { arr = await gemini(EXTRACT_PROMPT, input); }
+    catch (e) {
+      // 金鑰、模型名稱錯了再試也沒用；忙線或太頻繁就等一下再試一次
+      if (/金鑰|模型名稱/.test(e.message)) throw e;
+      await new Promise(r => setTimeout(r, /額度|頻繁/.test(e.message) ? 8000 : 2000));
+      arr = await gemini(EXTRACT_PROMPT, input);
+    }
+    const out = (Array.isArray(arr) ? arr : (arr && arr.items) || [])
+      .filter(x => x && x.en && x.zh).map(x => ({ en: String(x.en).trim(), zh: String(x.zh).trim() }));
+    extractMemo.set(key, out);
+    return out;
+  };
+  // 同時整理兩段：比一段一段快，又不會一下子打太多次 Gemini（免費額度有每分鐘上限）
+  const results = new Array(total);
+  let next = 0, done = 0, stop = false;
+  if (onProgress) onProgress(0, total);
+  // 有一段失敗就停：例如額度用完，後面幾段也只會失敗，再打下去只是浪費額度
+  const worker = async () => {
+    while (next < total && !stop) {
+      const i = next++;
+      try { results[i] = await one(parts[i]); }
+      catch (e) { stop = true; throw new Error(total > 1 ? `第 ${i + 1}／${total} 段整理失敗：${e.message}。再按一次會接著整理，已經好的段落不用重做` : e.message); }
+      done++;
+      if (onProgress) onProgress(done, total);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  parts.forEach(p => extractMemo.delete(keyOf(p)));   // 全部成功就清掉：之後重新匯入同一份，是想重新整理
+  return joinParts(results).map(x => newItem(x.en, x.zh));
+}
+// 段落交界：Gemini 偶爾會把前後文的句子也抽出來；一段開頭的前 3 句跟上一段最後 3 句一樣的就略過
+function joinParts(results) {
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9']+/g, ' ').trim();
+  const out = [];
+  results.forEach(arr => {
+    const tail = out.slice(-3).map(y => norm(y.en));
+    arr.forEach((x, j) => { if (!(j < 3 && tail.includes(norm(x.en)))) out.push(x); });
+  });
+  if (!out.length) throw new Error('沒有找到英文句子，請確認內容');
+  return out;
 }
 function newItem(en, zh) {
   return { id: uid(), en, zh, box: 0, due: 0, attempts: 0, correct: 0, last: null, lastAnswer: '', lastAt: 0 };
@@ -74,7 +136,7 @@ $('#driveList').addEventListener('click', async e => {
     const f = await run('getDriveText', id);
     if (!f.text.trim()) throw new Error('這個檔案是空的');
     b.textContent = 'Gemini 整理中…';
-    const items = await extractItems(f.text);
+    const items = await extractItems(f.text, (done, total) => { b.textContent = progressLabel(done, total); });
     if (old) {
       // 英文一樣的句子沿用舊的練習紀錄
       const prev = new Map(old.items.map(it => [it.en.toLowerCase(), it]));
@@ -99,10 +161,12 @@ $('#driveList').addEventListener('click', async e => {
 function renderLessons() {
   const list = $('#lessonList');
   if (!db.lessons.length) { list.innerHTML = ''; return; }
+  // 重畫時保留展開中的課文（背景同步、改一句之後都會重畫，不要每次都收起來）
+  const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.lesson));
   list.innerHTML = db.lessons.slice().reverse().map(l => {
     const done = l.items.filter(it => it.attempts > 0).length;
     const wrong = l.items.filter(it => it.attempts > 0 && it.last !== 'correct').length;
-    return `<details class="card" data-lesson="${l.id}">
+    return `<details class="card" data-lesson="${l.id}"${open.has(l.id) ? ' open' : ''}>
       <summary class="lesson-head"><span class="t">${esc(l.title)}</span>
         <span class="muted">⭐ ${levelCounts(l.items)[3]}／${l.items.length} 句・練過 ${done}・錯題 ${wrong}</span>${levelBar(l.items)}</summary>
       <div class="overflow" style="margin-top:12px"><table>
@@ -126,13 +190,18 @@ function findLesson(el) { return db.lessons.find(l => l.id === el.closest('[data
 $('#lessonList').addEventListener('change', e => {
   const f = e.target.dataset.f; if (!f) return;
   const l = findLesson(e.target), it = l.items.find(x => x.id === e.target.closest('[data-item]').dataset.item);
-  it[f] = e.target.value.trim(); save(); toast('已更新');
+  it[f] = e.target.value.trim();
+  if (f === 'en') delete it.scene;   // 英文改了，原本的情境可能對不上，下次重新設計
+  save(); toast('已更新');
 });
 $('#lessonList').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const l = findLesson(b);
   if (b.hasAttribute('data-del-item')) {
-    l.items = l.items.filter(x => x.id !== b.closest('[data-item]').dataset.item);
+    // 剛整理出來、還沒練過的句子直接刪（整理完常要刪好幾句）；練過的要確認，手機上按錯 ✕ 紀錄就沒了
+    const it = l.items.find(x => x.id === b.closest('[data-item]').dataset.item);
+    if (it && it.attempts > 0 && !confirm(`刪除「${it.en || it.zh}」？\n這句練過 ${it.attempts} 次，練習紀錄會一起刪掉。`)) return;
+    l.items = l.items.filter(x => x !== it);
   } else if (b.hasAttribute('data-add-item')) {
     l.items.push(newItem('', ''));
   } else if (b.hasAttribute('data-rename')) {
@@ -146,7 +215,5 @@ $('#lessonList').addEventListener('click', e => {
   } else return;
   db.lessons.forEach(x => x.items = x.items.filter(it => it.en || it.zh || b.hasAttribute('data-add-item')));
   save();
-  const open = l.id;
   renderLessons();
-  const d = document.querySelector(`[data-lesson="${open}"]`); if (d) d.open = true;
 });

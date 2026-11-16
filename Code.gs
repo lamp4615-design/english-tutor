@@ -186,13 +186,17 @@ function gemini(system, user, model, audio) {
     });
     code = r.getResponseCode();
     try { data = JSON.parse(r.getContentText()); } catch (e) { data = {}; }
-    // 忙線（503），或 3.8 版不接受這個請求（400/404）時，改用備用模型；其他模型名稱打錯照常回報
-    if (code !== 503 && !((code === 400 || code === 404) && /^gemini-3\.8/.test(tries[i]))) break;
-    if (i < tries.length - 1 && tries[i + 1] === tries[i]) Utilities.sleep(1500);
+    // 忙線或伺服器暫時出錯（5xx）：改用備用模型，或等一下再試同一個
+    // 換成不同模型才有用的：額度用完（429，免費額度每個模型分開算）、3.8 版不接受這個請求（400/404）
+    // 其他模型名稱打錯照常回報
+    const next = tries[i + 1], other = next && next !== tries[i];
+    const retry = code >= 500 || (other && (code === 429 || ((code === 400 || code === 404) && /^gemini-3\.8/.test(tries[i]))));
+    if (!retry) break;
+    if (next === tries[i]) Utilities.sleep(1500);
   }
   if (code !== 200) {
     const msg = (data.error && data.error.message) || ('HTTP ' + code);
-    if (code === 503) throw new Error('Gemini 目前忙線，請過一下再按一次');
+    if (code >= 500) throw new Error('Gemini 目前忙線，請過一下再按一次');
     if (code === 429) throw new Error('超過免費額度或太頻繁，請稍等再試（' + msg + '）');
     if (code === 400 || code === 403 || code === 404) throw new Error('金鑰或模型名稱有問題：' + msg);
     throw new Error(msg);
@@ -200,7 +204,12 @@ function gemini(system, user, model, audio) {
   const out = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
   const text = out.filter(p => !p.thought).map(p => p.text || '').join('');
   if (!text) throw new Error('Gemini 沒有回應內容，請再試一次');
-  return JSON.parse(text.replace(/^\s*```(json)?/, '').replace(/```\s*$/, ''));
+  try {
+    return JSON.parse(text.replace(/^\s*```(json)?/, '').replace(/```\s*$/, ''));
+  } catch (e) {
+    // 通常是回應太長被截斷；網頁整理長課文時已經會自動分段
+    throw new Error('Gemini 的回應不完整，請再按一次');
+  }
 }
 
 // 3.8 版不再接受 temperature，改用思考程度（low 回得比較快）；舊模型維持原本設定

@@ -46,6 +46,9 @@ textarea{resize:vertical}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:600}
 .btn.small{padding:4px 10px;font-size:14px}
 .btn.on{background:var(--bad);border-color:var(--bad);color:#fff}
+/* 錄音中：按鈕外圈跟著音量變大（--lv 0～1），看得出有在聽 */
+.btn.mic.on{box-shadow:0 0 0 calc(2px + var(--lv,0) * 10px) var(--bad-bg);transition:box-shadow .08s}
+.btn.mic.primary{min-width:9em}
 .muted{color:var(--muted);font-size:14px}
 .hidden{display:none!important}
 .progress{display:flex;justify-content:space-between;color:var(--muted);font-size:14px;margin-bottom:8px}
@@ -144,7 +147,22 @@ b.w{margin-right:8px}
 .cloze input.ok{border-color:var(--ok);color:var(--ok)}
 .cloze input.no{border-color:var(--bad);color:var(--bad)}
 .shadow-en{font-size:21px;font-weight:600;margin:2px 0 8px}
-.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}}
+.rt{display:flex;align-items:center;gap:10px;margin:2px 0 12px;font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rt-bar{flex:1;height:5px;background:var(--line);border-radius:3px;overflow:hidden}
+.rt-bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .1s linear}
+.rt.over{color:var(--mid)} .rt.over .rt-bar i{background:var(--mid)}
+.rt span{min-width:6em;text-align:right}
+.rt-tag{display:inline-block;font-size:14px;color:var(--muted);margin-left:8px;font-variant-numeric:tabular-nums}
+.rt-tag.slow{color:var(--mid);font-weight:600}
+.slow-note{background:var(--mid-bg);color:var(--mid);border-radius:10px;padding:8px 12px;margin:4px 0 10px;font-size:15px}
+.again-tag{font-size:14px;color:var(--accent);margin-bottom:6px}
+.scene{background:var(--soft);border-radius:12px;padding:12px 14px;margin:4px 0 12px;font-size:17px}
+.scene > div{margin:4px 0}
+.scene .cue b{font-weight:600}
+.scene .goal{font-weight:600}
+.chart .mark{stroke:var(--mid);stroke-width:1.5;stroke-dasharray:4 4}
 .tile{background:var(--bg);border-radius:10px;padding:10px 12px;min-width:0}
 .tile .lab{font-size:13px;color:var(--muted)}
 .tile .val{font-size:24px;font-weight:600}
@@ -241,12 +259,14 @@ b.w{margin-right:8px}
           <option value="all">全部依序</option>
         </select></div>
         <div><label>題型</label><select id="selType">
-          <option value="smart">智慧（依熟練度自動換）</option>
+          <option value="oral">🗣️ 口說（跟讀 → 看中文說 → 情境反應）</option>
+          <option value="speak">💬 看中文說英文</option>
+          <option value="scene">🎭 情境反應</option>
+          <option value="shadow">🗣️ 跟讀</option>
+          <option value="smart">智慧（聽、排、填空、說輪流）</option>
           <option value="listen">👂 聽音選意思</option>
           <option value="order">🧩 句子重組</option>
           <option value="cloze">✏️ 克漏字</option>
-          <option value="shadow">🗣️ 跟讀</option>
-          <option value="speak">💬 看中文說英文</option>
         </select></div>
         <div><label>題數</label><select id="selCount">
           <option value="10">10 題</option><option value="20">20 題</option><option value="0">全部</option>
@@ -297,16 +317,19 @@ b.w{margin-right:8px}
     <div class="zh" id="qZh"></div>
     <div class="hint hidden" id="qHint"></div>
     <div id="modeArea"></div>
-    <textarea id="answer" rows="2" placeholder="按 🎤 用說的，或輸入英文按 Enter 送出" autocomplete="off" spellcheck="false"></textarea>
+    <div class="rt hidden" id="rtBox" aria-live="off"><div class="rt-bar"><i id="rtFill"></i></div><span id="rtText"></span></div>
+    <textarea id="answer" rows="2" placeholder="輸入英文按 Enter 送出" autocomplete="off" spellcheck="false"></textarea>
     <div class="actions" id="askActions">
-      <button class="btn" id="micBtn">🎤 錄音</button>
+      <button class="btn mic" id="micBtn">🎤 錄音</button>
       <button class="btn" id="hintBtn">提示</button>
       <button class="btn" id="skipBtn">跳過</button>
       <span class="grow"></span>
+      <button class="btn small hidden" id="typeBtn" title="這一輪改用打字回答">⌨️ 打字</button>
       <button class="btn primary" id="submitBtn">送出</button>
     </div>
     <div id="result" class="hidden" style="margin-top:16px"></div>
     <div class="actions hidden" id="nextActions">
+      <button class="btn mic hidden" id="againBtn" title="看著正確的說法，馬上再說一次">🎤 再說一次</button>
       <span class="grow"></span>
       <button class="btn primary" id="nextBtn">下一題 →</button>
     </div>
@@ -336,6 +359,11 @@ b.w{margin-right:8px}
   <div class="card">
     <h2>這週和上週</h2>
     <div class="tiles" id="weekTiles"></div>
+  </div>
+  <div class="card">
+    <h2>⏱ 開口時間（臨場反應）</h2>
+    <p class="muted" id="rtNote"></p>
+    <div id="rtChart"></div>
   </div>
   <div class="card">
     <h2>發音分數</h2>
@@ -419,8 +447,33 @@ b.w{margin-right:8px}
     <div class="actions">
       <button class="btn" id="exportBtn">匯出備份</button>
       <button class="btn" id="importBtn">匯入備份</button>
+      <span class="grow"></span>
+      <button class="btn small" id="replaceBtn">用備份整份取代…</button>
       <input type="file" id="importFile" accept=".json,application/json" class="hidden">
     </div>
+    <p class="muted">「匯入備份」是合併：目前的課文和紀錄都會留著，只把備份裡多的加進來。「用備份整份取代」會蓋掉目前全部的資料，只有要還原成某一天的樣子時才用。</p>
+  </div>
+  <div class="card">
+    <h2>🗣️ 口說練習</h2>
+    <label>首頁「開始今天的練習」用</label>
+    <select id="todayType">
+      <option value="oral">口說：新句子先跟讀 → 看中文說英文 → 熟了改成情境反應</option>
+      <option value="speak">全部看中文說英文</option>
+      <option value="smart">智慧：聽、排、填空、說輪流（不一定要開口）</option>
+    </select>
+    <label>錄音</label>
+    <select id="autoRec">
+      <option value="1">自動：題目一出現就開始聽，說完安靜 2 秒自動送出</option>
+      <option value="0">手動：自己按 🎤 開始，再按一次停止</option>
+    </select>
+    <label>開口時間目標（臨場反應）</label>
+    <select id="rtTarget">
+      <option value="3">3 秒內開口</option>
+      <option value="5">5 秒內開口</option>
+      <option value="8">8 秒內開口</option>
+      <option value="0">不限時（不顯示計時，照樣記錄）</option>
+    </select>
+    <p class="muted">從看到題目（情境題是對方說完）到你開口的時間。超過目標才開口的話，就算答對也先不升級，明天再練一次，練到一看到就能說。句子中間停下來想一下沒關係，開口之後要安靜 2 秒才算說完。</p>
   </div>
   <div class="card">
     <h2>每日目標</h2>
@@ -439,7 +492,7 @@ b.w{margin-right:8px}
   </div>
   <div class="card">
     <h2>複習規則</h2>
-    <p class="muted">答對的句子會間隔越來越久再出現（1、2、4、7、15、30 天）；部分對的隔天再練；答錯或跳過的下次立刻再練。有按「提示」的題目，答對也算部分對。</p>
+    <p class="muted">答對的句子會間隔越來越久再出現（1、2、4、7、15、30 天）；部分對的隔天再練；答錯或跳過的下次立刻再練。有按「提示」的題目，答對也算部分對。用說的題目超過開口目標才說出來，答對也先不升級、隔天再練。</p>
   </div>
 </section>
 </main>
@@ -447,6 +500,7 @@ b.w{margin-right:8px}
 <div id="toast"></div>
 <div id="loading">載入中…</div>
 
+<script src="js/sync.js"></script>
 <script src="js/core.js"></script>
 <script src="js/stats.js"></script>
 <script src="js/audio.js"></script>

@@ -77,10 +77,11 @@ $('#chatSend').onclick = () => {
   chatTurn(t, null);
 };
 $('#chatText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#chatSend').click(); } });
-const CHAT_REC = { btn: '#chatMic', lock: ['#chatSend', '#chatText', '#chatZh'], onBlob: async b => {
+// 對話也是說完安靜 2 秒自動送出（自動錄音開著時）；開始還是自己按，免得錄到對方的語音
+const CHAT_REC = { btn: '#chatMic', label: '🎤 錄音', lock: ['#chatSend', '#chatText', '#chatZh'], get auto() { return autoRec(); }, onBlob: async b => {
   try { chatTurn(null, { mime: 'audio/wav', data: await blobToWavBase64(b) }); } catch (e) { toast(e.message); }
 } };
-$('#chatMic').onclick = () => { if (rec) rec.recorder.stop(); else if (!chat.busy) startRecording(CHAT_REC); };
+$('#chatMic').onclick = () => { if (rec) stopRecording(); else if (!chat.busy) { wakeAudio(); voicePlayer.pause(); startRecording(CHAT_REC); } };
 
 async function chatTurn(text, audio) {
   if (!chat || chat.busy) return;

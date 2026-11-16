@@ -1,60 +1,155 @@
 // 錄音、音檔轉換、朗讀（Gemini 語音＋瀏覽器語音）
 // ---------- 錄音 ----------
-// 按一下開始錄，再按一下停止；停止後轉成 WAV 交給 Gemini 聽寫、批改、評發音
-// 錄音鈕不只一個（練習、情境對話）：btn＝錄音鈕、lock＝錄音時要停用的元素、onBlob＝錄好後要做什麼
-const PRACTICE_REC = { btn: '#micBtn', lock: ['#submitBtn', '#hintBtn', '#skipBtn', '#answer'], onBlob: b => gradeRecording(b) };
-$('#micBtn').onclick = () => { if (rec) rec.recorder.stop(); else startRecording(PRACTICE_REC); };
+// 錄好後轉成 WAV 交給 Gemini 聽寫、批改、評發音
+// 自動（預設）：看中文說英文的題目一出現就開始聽，聽到你開口、說完安靜 2 秒就自動送出；隨時也可以按「■ 說完了」
+// 同時量「從題目出現到開口」幾秒，練臨場反應
+// 錄音鈕不只一個（練習、再說一次、情境對話）：btn＝錄音鈕、label＝平常顯示的字、lock＝錄音時要停用的元素、
+// auto＝說完自動停、onOnset＝聽到開口的那一刻、onBlob(blob, { onset, vad })＝錄好後要做什麼
+const autoRec = () => db.settings.autoRec !== false;
+const PRACTICE_REC = {
+  btn: '#micBtn', label: '🎤 錄音', lock: ['#submitBtn', '#answer'], get auto() { return autoRec(); },
+  onOnset: at => { if (session && !session.answered && session.onsetAt == null) session.onsetAt = at; },
+  onBlob: (b, info) => gradeRecording(b, info)
+};
+// 看完正確說法，馬上照著再說一次（只看說得對不對，不影響複習排程）
+const AGAIN_REC = { btn: '#againBtn', label: '🎤 再說一次', lock: [], get auto() { return autoRec(); }, onBlob: (b, info) => gradeRecording(b, info, true) };
+$('#micBtn').onclick = () => { if (rec) stopRecording(); else { wakeAudio(); startRecording(PRACTICE_REC); } };
+$('#againBtn').onclick = () => { if (rec) stopRecording(); else { wakeAudio(); voicePlayer.pause(); startRecording(AGAIN_REC); } };
 
+// 聽有沒有在說話：每拿到一小段的音量（rms）就更新一次狀態，回傳這一刻發生的事
+// 開口＝連續 0.15 秒比背景聲大；說完＝開口之後安靜 2 秒（句子中間停下來想字不會被切掉）；20 秒都沒開口就停
+const VAD = { minLevel: 0.015, ratio: 3, onsetMs: 150, endMs: 2000, noSpeechMs: 20000 };
+function vadStep(st, rms, dt, now) {
+  st.floor = Math.min(st.floor == null ? Infinity : st.floor, rms);
+  st.ms = (st.ms || 0) + dt;
+  if (rms > Math.max(VAD.minLevel, st.floor * VAD.ratio)) {
+    st.loud = (st.loud || 0) + dt; st.quiet = 0;
+    if (st.onset == null && st.loud >= VAD.onsetMs) { st.onset = now - st.loud; return 'onset'; }
+  } else {
+    st.quiet = (st.quiet || 0) + dt;
+    if (st.onset == null) st.loud = 0;
+  }
+  if (st.onset != null && st.quiet >= VAD.endMs) return 'end';
+  if (st.onset == null && st.ms >= VAD.noSpeechMs) return 'nospeech';
+  return '';
+}
+// 分析音量用的 AudioContext：iPhone 規定要在點擊裡叫醒。叫不醒就不量開口時間、不自動停，照舊手動按停止
+let vadCtx = null;
+function wakeAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  try {
+    if (!vadCtx) vadCtx = new AC();
+    if (vadCtx.state === 'suspended') vadCtx.resume().catch(() => {});
+  } catch (e) {}
+}
+function listenLevel(stream) {
+  if (!vadCtx || vadCtx.state !== 'running') return null;
+  try {
+    const src = vadCtx.createMediaStreamSource(stream), an = vadCtx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    return {
+      level() { an.getFloatTimeDomainData(buf); let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i]; return Math.sqrt(s / buf.length); },
+      close() { try { src.disconnect(); } catch (e) {} }
+    };
+  } catch (e) { return null; }
+}
+
+// recGen：每次開始或取消都加一。等麥克風權限的時候換題、或連按兩下，舊的那次拿到麥克風後直接放掉，不會同時開兩個錄音
+let recGen = 0;
 async function startRecording(t = PRACTICE_REC) {
-  if (!navigator.mediaDevices || !window.MediaRecorder) { toast('這個瀏覽器不支援錄音，請改用打字'); return; }
+  if (!canRecord()) { toast('這個瀏覽器不支援錄音，請改用打字'); return; }
+  if (rec) return;
+  const gen = ++recGen;
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch (e) { toast('沒有麥克風權限，請在瀏覽器網址列旁允許使用麥克風'); return; }
-  const chunks = [], recorder = new MediaRecorder(stream), started = Date.now();
+  catch (e) { if (gen === recGen) toast('沒有麥克風權限，請在瀏覽器網址列旁允許使用麥克風'); return; }
+  if (gen !== recGen || rec) { stream.getTracks().forEach(x => x.stop()); return; }
+  const chunks = [], recorder = new MediaRecorder(stream), started = performance.now();
+  const vad = listenLevel(stream), st = {};
+  let last = started;
+  const r = rec = { recorder, cancelled: false, noSpeech: false, done: false };
+  // 收拾：關麥克風、停計時、把錄音鈕變回原樣。取消時馬上收，不等瀏覽器的 onstop（下一題才能立刻開始錄）
+  r.cleanup = () => {
+    if (r.done) return;
+    r.done = true;
+    stream.getTracks().forEach(x => x.stop());
+    if (vad) vad.close();
+    clearInterval(r.timer);
+    if (rec === r) rec = null;
+    setRecording(false, t);
+  };
   recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   recorder.onstop = () => {
-    stream.getTracks().forEach(t => t.stop());
-    clearInterval(rec.timer);
-    const cancelled = rec.cancelled;
-    rec = null;
-    setRecording(false, t);
-    if (cancelled) return;
-    if (Date.now() - started < 600) { toast('錄音太短，請按住說完整句再停止'); return; }
-    t.onBlob(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }));
+    r.cleanup();
+    if (r.cancelled) return;
+    if (r.noSpeech) { toast('沒有聽到聲音。準備好了按 🎤 再說一次'); return; }
+    if (performance.now() - started < 600) { toast('錄音太短，說完整句再按停止'); return; }
+    t.onBlob(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), { onset: st.onset == null ? null : st.onset, vad: !!vad });
   };
-  rec = { recorder, stream, cancelled: false, timer: setInterval(() => {
-    const sec = Math.floor((Date.now() - started) / 1000);
-    $(t.btn).textContent = `■ 停止 0:${String(sec).padStart(2, '0')}`;
-    if (sec >= MAX_REC_SEC) recorder.stop();
-  }, 250) };
+  r.timer = setInterval(() => {
+    if (r.done || recorder.state === 'inactive') return;
+    const now = performance.now(), dt = now - last;
+    last = now;
+    if (vad) {
+      const lv = vad.level(), ev = vadStep(st, lv, dt, now);
+      $(t.btn).style.setProperty('--lv', Math.min(1, lv * 12).toFixed(2));   // 按鈕外圈跟著音量變大，看得出有在聽
+      if (ev === 'onset' && t.onOnset) t.onOnset(st.onset);
+      if (t.auto && ev === 'end') { stopRecording(); return; }
+      if (t.auto && ev === 'nospeech') { r.noSpeech = true; stopRecording(); return; }
+    }
+    const sec = Math.floor((now - started) / 1000);
+    const label = st.onset != null ? '■ 說完了' : vad && t.auto ? '● 聽你說…' : `■ 停止 0:${String(sec).padStart(2, '0')}`;
+    if ($(t.btn).textContent !== label) $(t.btn).textContent = label;
+    if ((st.onset != null ? now - st.onset : now - started) >= MAX_REC_SEC * 1000) stopRecording();
+  }, 50);
   recorder.start();
   setRecording(true, t);
 }
+function stopRecording() { if (rec && rec.recorder.state !== 'inactive') rec.recorder.stop(); }
 function cancelRecording() {
-  if (!rec) return;
-  rec.cancelled = true;
-  rec.recorder.stop();
+  recGen++;
+  const r = rec;
+  if (!r) return;
+  r.cancelled = true;
+  stopRecording();
+  r.cleanup();
 }
 function setRecording(on, t = PRACTICE_REC) {
   t.lock.forEach(s => $(s).disabled = on);
   $(t.btn).classList.toggle('on', on);
-  $(t.btn).textContent = on ? '■ 停止 0:00' : '🎤 錄音';
+  $(t.btn).style.removeProperty('--lv');
+  $(t.btn).textContent = on ? (t.auto ? '● 聽你說…' : '■ 停止 0:00') : (t.label || '🎤 錄音');
 }
 
-async function gradeRecording(blob) {
-  if (!session || session.answered) return;
-  const it = current();
-  if (session.recUrl) URL.revokeObjectURL(session.recUrl);
-  session.recUrl = URL.createObjectURL(blob);
-  setBusy(true, db.settings.audioMode === 'fast' ? 'Gemini 聽你說…' : 'Gemini 仔細聽你說…');
+// again：「再說一次」的錄音，只顯示這次說得怎樣，不再記一次分數、不影響複習排程
+async function gradeRecording(blob, info = {}, again = false) {
+  const s = session;
+  if (!s || s.answered !== again) return;
+  const it = current(), i = s.i, shadow = s.mode === 'shadow';
+  stopRtClock();
+  if (s.recUrl) URL.revokeObjectURL(s.recUrl);
+  s.recUrl = URL.createObjectURL(blob);
+  const label = db.settings.audioMode === 'fast' ? 'Gemini 聽你說…' : 'Gemini 仔細聽你說…';
+  const busy = on => {
+    if (!again) { setBusy(on, label); return; }
+    $('#againBtn').disabled = on;
+    $('#againBtn').textContent = on ? label : AGAIN_REC.label;
+  };
+  busy(true);
   try {
     const data = await blobToWavBase64(blob);
-    const shadow = session.mode === 'shadow';
+    const audio = { mime: 'audio/wav', data };
     const r = shadow
-      ? await gemini(SHADOW_PROMPT, `學生跟讀的英文：${it.en}\n學生的錄音如下。`, { mime: 'audio/wav', data }, audioModel())
-      : await gemini(AUDIO_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的錄音如下。`, { mime: 'audio/wav', data }, audioModel());
+      ? await gemini(SHADOW_PROMPT, `學生跟讀的英文：${it.en}\n學生的錄音如下。`, audio, audioModel())
+      : s.mode === 'scene'
+      ? await gemini(SCENE_AUDIO_PROMPT, sceneInput(it) + '\n學生的錄音如下。', audio, audioModel())
+      : await gemini(AUDIO_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的錄音如下。`, audio, audioModel());
+    if (session !== s || s.i !== i) return;   // 等 Gemini 的時候已經換題或結束了
     const heard = String(r.heard || '').trim();
-    if (!heard) { setBusy(false); toast('沒有聽到英文，請再錄一次'); return; }
+    if (!heard) { busy(false); toast('沒有聽到英文，請再說一次'); return; }
     // 跟讀只看發音：4 分以上算對、3 分算部分對
     if (shadow) {
       const sc = clampScore(r.pronunciation && r.pronunciation.score);
@@ -63,11 +158,11 @@ async function gradeRecording(blob) {
     }
     if (!VERDICT[r.verdict]) r.verdict = 'partial';
     r.audio = true;
+    if (again) { busy(false); renderResult(it, heard, r, false, true); return; }
     $('#answer').value = heard;
     finish(heard, r);
   } catch (e) {
-    setBusy(false);
-    toast(e.message);
+    if (session === s && s.i === i) { busy(false); toast(e.message); }
   }
 }
 

@@ -4,18 +4,22 @@ const MODES = {
   listen: { icon: '👂', name: '聽音選意思', prompt: '聽英文，選出正確的中文意思', ui: [], cap: 1, show: showListen },
   order: { icon: '🧩', name: '句子重組', prompt: '看中文，把英文字卡排回正確順序', ui: ['submit'], cap: 2, show: showOrder, submit: checkOrder, submitLabel: '檢查' },
   cloze: { icon: '✏️', name: '克漏字', prompt: '看中文，填入空格裡的英文', ui: ['hint', 'submit'], cap: 3, show: showCloze, submit: checkCloze, hint: clozeHint, submitLabel: '檢查' },
-  shadow: { icon: '🗣️', name: '跟讀', prompt: '聽完跟著唸，按 🎤 錄音', ui: ['mic'], cap: 3, show: showShadow },
-  speak: { icon: '💬', name: '看中文說英文', prompt: '請用英文說出：', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: () => $('#answer').focus() }
+  shadow: { icon: '🗣️', name: '跟讀', prompt: '聽完跟著唸出來', ui: ['mic'], cap: 3, show: showShadow },
+  speak: { icon: '💬', name: '看中文說英文', prompt: '請用英文說出：', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: showSpeak },
+  scene: { icon: '🎭', name: '情境反應', prompt: '在這個情境，你會怎麼說？', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: showScene }
 };
 
 // 智慧模式的難度階梯：新句子或剛答錯 → 聽 → 排 → 填空／跟讀輪流 → 自己說
+// 口說（oral）：全部用說的。新句子先跟讀一次 → 看中文說英文 → 熟悉了（第 3 階以上）改成情境反應，練在生活裡用得出來
 function modeFor(it, type) {
   let m = type;
   if (type === 'smart') {
     const b = it.box || 0;
     m = b === 0 ? 'listen' : b === 1 ? 'order' : b === 2 ? (canRecord() && it.attempts % 2 ? 'shadow' : 'cloze') : 'speak';
   }
+  if (type === 'oral') m = !it.attempts ? 'shadow' : (it.box || 0) >= 3 ? 'scene' : 'speak';
   // 這一句做不了這種題型時，換下一種
+  if (m === 'scene' && !(it.scene && it.scene.goal)) m = 'speak';
   if (m === 'listen' && !distractors(it, 1).length) m = 'order';
   if (m === 'order' && words(it.en).length < 3) m = 'cloze';
   if (m === 'cloze' && !blankCandidates(words(it.en)).length) m = 'speak';
@@ -39,7 +43,9 @@ $('#modeArea').addEventListener('click', e => { const b = e.target.closest('[dat
 // 後面 3 題如果要聽，先把語音準備好，輪到時不用等
 function preloadNext() {
   session.queue.slice(session.i + 1, session.i + 4).forEach(nx => {
-    if (['listen', 'shadow'].includes(modeFor(nx, session.type))) loadVoice(nx.en).catch(() => {});
+    const m = modeFor(nx, session.type);
+    if (['listen', 'shadow'].includes(m)) loadVoice(nx.en).catch(() => {});
+    if (m === 'scene' && nx.scene.cue) loadVoice(nx.scene.cue).catch(() => {});
   });
 }
 
@@ -174,7 +180,52 @@ function checkCloze(it) {
 }
 
 // ---------- 🗣️ 跟讀 ----------
+// 標準發音播完就自動開始錄音（自動錄音開著時），聽完直接跟著唸
 function showShadow(it) {
   $('#modeArea').innerHTML = `<div class="shadow-en">${esc(it.en)}</div>` + sayRow(it.en);
+  session.afterVoice = autoRec() && canRecord();
   playVoice($('#sayNormal'), it.en);
+}
+
+// ---------- 💬 看中文說英文 ----------
+// 用說的（預設）：題目一出現就開始聽，不用按；要打字的話按「⌨️ 打字」
+function showSpeak() {
+  if (session.typing || !canRecord()) { autoFocus($('#answer')); return; }
+  if (autoRec()) { voicePlayer.pause(); startRecording(PRACTICE_REC); }
+}
+
+// ---------- 🎭 情境反應 ----------
+// 不給中文句子，給一個生活情境（有時對方先說一句），自己判斷當下該說什麼。課文句子當參考說法，換個說法合適也算對
+// 情境存在句子的 scene 裡：{ scene 在哪裡發生什麼事, who 對方是誰, cue 對方先說的英文, goal 你想表達的意思, n 用過幾次 }
+function showScene(it) {
+  const sc = it.scene;
+  sc.n = (sc.n || 0) + 1;
+  $('#modeArea').innerHTML = `<div class="scene"><div class="where">📍 ${esc(sc.scene)}</div>` +
+    (sc.cue ? `<div class="cue">🧑 ${esc(sc.who || '對方')}：<b>${esc(sc.cue)}</b> <button class="speak" data-say="${esc(sc.cue)}" title="再聽一次">🔊</button></div>` : '') +
+    `<div class="goal">💭 你想：${esc(sc.goal)}</div></div>`;
+  if (session.typing || !canRecord()) { autoFocus($('#answer')); return; }
+  voicePlayer.pause();
+  // 對方先說話：唸完才開始錄音、才開始算反應時間（像真的對話）；沒有對方就直接開始
+  if (sc.cue) { session.afterVoice = true; playVoice(null, sc.cue); }
+  else if (autoRec()) startRecording(PRACTICE_REC);
+}
+const wantsScene = (it, type) => type === 'scene' || (type === 'oral' && it.attempts > 0 && (it.box || 0) >= 3);
+// 還沒有情境、或同一個情境已經用了 2 次：重新設計（一直同一個情境，練到最後是在背情境）
+const sceneStale = it => !(it.scene && it.scene.goal) || (it.scene.n || 0) >= 2;
+function sceneInput(it) {
+  const sc = it.scene || {};
+  return `情境：${sc.scene || ''}\n${sc.cue ? `對方（${sc.who || '對方'}）先說：${sc.cue}\n` : ''}學生想表達的意思：${sc.goal || ''}\n課文的參考說法：${it.en}`;
+}
+// 一次請 Gemini 設計 15 句的情境；失敗的句子這次就用看中文說英文
+async function makeScenes(items) {
+  for (let i = 0; i < items.length; i += 15) {
+    const part = items.slice(i, i + 15);
+    const r = await gemini(SCENE_PROMPT, JSON.stringify(part.map(it => ({ id: it.id, en: it.en, zh: it.zh }))));
+    const byId = new Map(list(r && r.items).filter(x => x && x.id && x.scene && x.goal).map(x => [String(x.id), x]));
+    part.forEach(it => {
+      const x = byId.get(it.id);
+      if (x) it.scene = { scene: String(x.scene).trim(), who: String(x.who || '').trim(), cue: String(x.cue || '').trim(), goal: String(x.goal).trim(), n: 0 };
+    });
+  }
+  save();
 }
