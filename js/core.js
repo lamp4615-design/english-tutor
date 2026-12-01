@@ -172,15 +172,34 @@ ${GRADE_RULES}
 - 學生可能用手機鍵盤語音輸入，若明顯是語音辨識的同音字問題，在 note 提醒即可，不算錯。
 只輸出 JSON：{${GRADE_JSON}}`;
 
+// 發音問題的類型：固定幾種，才能每天累計、看趨勢、針對最常錯的音專練。tip＝台灣學生好懂的發音方法（專練時放在題目上方）
+const PRON_CATS = {
+  'th': '舌尖輕放在上下門牙中間吹氣（think 不出聲、this 要出聲），不要發成 s、z 或 d。',
+  'v/f': '上排門牙輕碰下唇再送氣；v 喉嚨要震動，不要發成 b。',
+  'r/l': 'r 舌頭往後捲、不碰上顎，嘴唇微圓；l 舌尖頂住上排門牙後面。',
+  '字尾子音': '字尾的 t、d、s、k 要輕輕發出來，不要吞掉；下一個字是母音開頭時直接連過去。',
+  '長短母音': 'i 嘴角往兩邊拉、拉長（seat）；ɪ 短而放鬆（sit）。u 嘟嘴拉長（pool）；ʊ 短而放鬆（pull）。',
+  'æ/ɛ': 'æ 嘴巴張大、下巴往下拉（bad）；ɛ 嘴巴半開（bed）。',
+  '多加母音': '子音結尾不要多加「ㄜ」，例如 good 不是 goo-de、like 不是 lai-ke。',
+  '重音位置': '重音節唸得又長又大聲，其他音節輕輕帶過。',
+  '其他': ''
+};
+const PRON_CAT_NAMES = Object.keys(PRON_CATS).join('、');
+// Gemini 偶爾不照選項寫（例如寫「TH 音」）：對得上的就歸類，對不上算「其他」
+function pronCat(c) {
+  const s = String(c || '').toLowerCase().replace(/\s/g, '');
+  return Object.keys(PRON_CATS).find(k => s === k.toLowerCase()) || Object.keys(PRON_CATS).find(k => k !== '其他' && s.includes(k.toLowerCase())) || '其他';
+}
+
 // 發音評分規則：看中文說英文、跟讀共用
 const PRON_RULES = `- score：整體 1～5（5＝清楚自然，3＝聽得懂但有明顯口音或錯誤，1＝很難聽懂）。
 - detail：四個分項各 1～5 分：accuracy（單字發音準確）、fluency（流暢度：停頓、卡住、重複）、intonation（語調起伏）、rhythm（重音與節奏）。
-- items：逐字檢查，列出每一個唸不準的字：word、heard_as（聽起來像什麼，只能用英文字母拼法或 KK 音標）、issue（哪裡不對：母音、子音、字尾子音沒發、多加母音、重音位置等）、tip（具體怎麼調整嘴型、舌位或發音）、kk（正確 KK 音標）。台灣學生常見問題要特別注意：th 發成 s/z、v 發成 b/f、字尾 d/t/s 吞掉、r/l 不分、長短母音不分（i/ɪ、u/ʊ）、æ 和 ɛ 不分、在子音後多加「ㄜ」。沒有問題就給空陣列。
+- items：逐字檢查，列出每一個唸不準的字：word、heard_as（聽起來像什麼，只能用英文字母拼法或 KK 音標）、issue（哪裡不對：母音、子音、字尾子音沒發、多加母音、重音位置等）、tip（具體怎麼調整嘴型、舌位或發音）、kk（正確 KK 音標）、cat（問題類型，從這些選一個：${PRON_CAT_NAMES}）。台灣學生常見問題要特別注意：th 發成 s/z、v 發成 b/f、字尾 d/t/s 吞掉、r/l 不分、長短母音不分（i/ɪ、u/ʊ）、æ 和 ɛ 不分、在子音後多加「ㄜ」。沒有問題就給空陣列。
 - stress：marked＝把課文原句改寫成標出重音的版本，重讀的音節用全大寫，例如 "I WENT to the LIbrary YESterday."；comment＝學生的重音跟這個差在哪。
 - intonation：這句應有的語調（例如直述句結尾下降、Yes/No 問句結尾上升），以及學生實際的語調哪裡不同。語調平淡、每個字一樣重也要指出來。
 - linking：這句裡母語人士會連在一起唸的地方：phrase（原文）、how（實際唸法，例如 "wen-tə"）、comment（學生有沒有連起來）。沒有就給空陣列。
 - comment：一句總評。`;
-const PRON_JSON = `"pronunciation":{"score":3,"detail":{"accuracy":3,"fluency":3,"intonation":3,"rhythm":3},"items":[{"word":"","heard_as":"","issue":"","tip":"","kk":""}],"stress":{"marked":"","comment":""},"intonation":"","linking":[{"phrase":"","how":"","comment":""}],"comment":""}`;
+const PRON_JSON = `"pronunciation":{"score":3,"detail":{"accuracy":3,"fluency":3,"intonation":3,"rhythm":3},"items":[{"word":"","heard_as":"","issue":"","tip":"","kk":"","cat":""}],"stress":{"marked":"","comment":""},"intonation":"","linking":[{"phrase":"","how":"","comment":""}],"comment":""}`;
 const PRACTICE_RULE = `practice：2～3 個具體的練習步驟，每個是一句繁體中文的行動指示，針對這次最需要改的問題，可以提到按「🐢 慢速」跟讀（例如：「先按 🐢 慢速跟讀三次，特別注意 library 的 br 要連在一起」）。`;
 
 const AUDIO_PROMPT = `你是專業的英語口說教練，學生是台灣的成人學習者，母語是中文。學生看中文，用說的說出英文，你會收到他的錄音。請仔細聽，給具體、可以照著練的回饋。

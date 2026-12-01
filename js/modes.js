@@ -6,19 +6,24 @@ const MODES = {
   cloze: { icon: '✏️', name: '克漏字', prompt: '看中文，填入空格裡的英文', ui: ['hint', 'submit'], cap: 3, show: showCloze, submit: checkCloze, hint: clozeHint, submitLabel: '檢查' },
   shadow: { icon: '🗣️', name: '跟讀', prompt: '聽完跟著唸出來', ui: ['mic'], cap: 3, show: showShadow },
   speak: { icon: '💬', name: '看中文說英文', prompt: '請用英文說出：', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: showSpeak },
-  scene: { icon: '🎭', name: '情境反應', prompt: '在這個情境，你會怎麼說？', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: showScene }
+  scene: { icon: '🎭', name: '情境反應', prompt: '在這個情境，你會怎麼說？', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, show: showScene },
+  // floor：沒說好時退到第幾階就好（原句其實會了，只是還不會套用，不用從頭來）
+  vary: { icon: '🔄', name: '換句話說', prompt: '用同一個句型，說說看：', ui: ['answer', 'mic', 'hint', 'submit'], cap: INTERVALS.length - 1, floor: 3, show: showVary }
 };
 
-// 智慧模式的難度階梯：新句子或剛答錯 → 聽 → 排 → 填空／跟讀輪流 → 自己說
+// 智慧模式的難度階梯：新句子或剛答錯 → 聽 → 排 → 填空／跟讀輪流 → 自己說 → 精熟後自己說和換句話說輪流
 // 口說（oral）：全部用說的。新句子先跟讀一次 → 看中文說英文 → 熟悉了（第 3 階以上）改成情境反應，練在生活裡用得出來
+// → 精熟了（第 5 階以上）情境反應和換句話說輪流，練到同一個句型能套在別的事情上
+function baseMode(it, type) {
+  const b = it.box || 0;
+  if (type === 'smart') return b === 0 ? 'listen' : b === 1 ? 'order' : b === 2 ? (canRecord() && it.attempts % 2 ? 'shadow' : 'cloze') : b >= 5 && it.attempts % 2 ? 'vary' : 'speak';
+  if (type === 'oral') return !it.attempts ? 'shadow' : b >= 5 ? (it.attempts % 2 ? 'vary' : 'scene') : b >= 3 ? 'scene' : 'speak';
+  return type;
+}
 function modeFor(it, type) {
-  let m = type;
-  if (type === 'smart') {
-    const b = it.box || 0;
-    m = b === 0 ? 'listen' : b === 1 ? 'order' : b === 2 ? (canRecord() && it.attempts % 2 ? 'shadow' : 'cloze') : 'speak';
-  }
-  if (type === 'oral') m = !it.attempts ? 'shadow' : (it.box || 0) >= 3 ? 'scene' : 'speak';
+  let m = baseMode(it, type);
   // 這一句做不了這種題型時，換下一種
+  if (m === 'vary' && !(it.vary && it.vary.en && it.vary.zh)) m = type === 'smart' ? 'speak' : 'scene';
   if (m === 'scene' && !(it.scene && it.scene.goal)) m = 'speak';
   if (m === 'listen' && !distractors(it, 1).length) m = 'order';
   if (m === 'order' && words(it.en).length < 3) m = 'cloze';
@@ -48,6 +53,8 @@ function preloadNext() {
     if (m === 'scene' && nx.scene.cue) loadVoice(nx.scene.cue).catch(() => {});
   });
 }
+// 這一題要說出的英文和題目的中文：換句話說是新句子，其他題型是課文句子
+const target = (it, mode) => mode === 'vary' && it.vary ? it.vary : it;
 
 // ---------- 👂 聽音選意思 ----------
 // 錯的選項優先從同一課挑，意思比較接近，才不會一看就知道
@@ -209,13 +216,47 @@ function showScene(it) {
   if (sc.cue) { session.afterVoice = true; playVoice(null, sc.cue); }
   else if (autoRec()) startRecording(PRACTICE_REC);
 }
-const wantsScene = (it, type) => type === 'scene' || (type === 'oral' && it.attempts > 0 && (it.box || 0) >= 3);
+const wantsScene = (it, type) => baseMode(it, type) === 'scene';
 // 還沒有情境、或同一個情境已經用了 2 次：重新設計（一直同一個情境，練到最後是在背情境）
 const sceneStale = it => !(it.scene && it.scene.goal) || (it.scene.n || 0) >= 2;
 function sceneInput(it) {
   const sc = it.scene || {};
   return `情境：${sc.scene || ''}\n${sc.cue ? `對方（${sc.who || '對方'}）先說：${sc.cue}\n` : ''}學生想表達的意思：${sc.goal || ''}\n課文的參考說法：${it.en}`;
 }
+// ---------- 🔄 換句話說 ----------
+// 精熟的句子：保留原句最值得學的句型，換掉人、事、時、地，說一件新的事。看得到句型提示和新的中文，看不到原句
+// 新句子存在 it.vary：{ en, zh, pattern 句型提示, n 用過幾次 }；同一個用 2 次就換新的（練的是套用，不是背新句子）
+const VARY_PROMPT = `你是英文家教，要幫台灣的成人學生練「套用句型」：他已經能說出課文句子，現在要能用同一個句型說新的內容。你會收到幾個英文句子（附中文和 id），請替每一句寫一個新句子。
+規則：
+- 保留原句最值得學的句型或片語，換掉人、事、時、地等內容，變成另一件日常生活會說的事。
+- en：新的英文句子，長度和難度跟原句差不多；zh：自然的繁體中文。
+- pattern：簡短的句型提示，讓學生知道要套哪個句型（例如 "stay up late"、"Could I get ___, please?"）。
+- 意思不能跟原句一樣，也不要只換一個字。
+- 用 id 對應收到的句子，每一句都要有。
+只輸出 JSON：{"items":[{"id":"","en":"","zh":"","pattern":""}]}`;
+function showVary(it) {
+  const v = it.vary;
+  v.n = (v.n || 0) + 1;
+  $('#qZh').textContent = v.zh;
+  $('#modeArea').innerHTML = v.pattern ? `<div class="scene"><div>🔁 要套用的句型：<b>${esc(v.pattern)}</b></div></div>` : '';
+  if (session.typing || !canRecord()) { autoFocus($('#answer')); return; }
+  if (autoRec()) { voicePlayer.pause(); startRecording(PRACTICE_REC); }
+}
+const wantsVary = (it, type) => baseMode(it, type) === 'vary';
+const varyStale = it => !(it.vary && it.vary.en && it.vary.zh) || (it.vary.n || 0) >= 2;
+async function makeVaries(items) {
+  for (let i = 0; i < items.length; i += 15) {
+    const part = items.slice(i, i + 15);
+    const r = await gemini(VARY_PROMPT, JSON.stringify(part.map(it => ({ id: it.id, en: it.en, zh: it.zh }))));
+    const byId = new Map(list(r && r.items).filter(x => x && x.id && x.en && x.zh).map(x => [String(x.id), x]));
+    part.forEach(it => {
+      const x = byId.get(it.id);
+      if (x && normEn(x.en) !== normEn(it.en)) it.vary = { en: String(x.en).trim(), zh: String(x.zh).trim(), pattern: String(x.pattern || '').trim(), n: 0 };
+    });
+  }
+  save();
+}
+
 // 一次請 Gemini 設計 15 句的情境；失敗的句子這次就用看中文說英文
 async function makeScenes(items) {
   for (let i = 0; i < items.length; i += 15) {

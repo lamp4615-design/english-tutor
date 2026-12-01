@@ -93,6 +93,24 @@ function newItem(en, zh) {
   return { id: uid(), en, zh, box: 0, due: 0, attempts: 0, correct: 0, last: null, lastAnswer: '', lastAt: 0 };
 }
 
+// ---------- 📝 我的句子 ----------
+// 自己想說、卻說不出來或說錯的話（情境對話裡說錯的、看了提示才說得出來的、🙋 我想說…、收藏的說法），收在同一課，跟課文一樣進複習排程
+// 這一課的 id 固定：兩台裝置各自建立時，同步會合成同一課，不會變成兩課
+const MINE_ID = 'mine';
+const mineLesson = () => db.lessons.find(l => l.id === MINE_ID);
+const normEn = s => String(s || '').toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
+// extra：這句從哪裡來（from）、對話當下的情境（scene，之後可以直接出情境反應題）。課文或我的句子裡已經有一樣的英文就不加，回傳 null
+function addMine(en, zh, extra = {}) {
+  en = String(en || '').trim(); zh = String(zh || '').trim();
+  if (!en || !zh || allItems('all').some(it => normEn(it.en) === normEn(en))) return null;
+  let l = mineLesson();
+  if (!l) { l = { id: MINE_ID, title: '📝 我的句子', created: Date.now(), mine: true, items: [] }; db.lessons.push(l); }
+  const it = Object.assign(newItem(en, zh), extra, { added: Date.now() });
+  l.items.push(it);
+  save();
+  return it;
+}
+
 // ---------- 雲端硬碟匯入 ----------
 function folderList() {
   return $('#folderUrls').value.split('\n').map(s => s.trim()).filter(Boolean);
@@ -191,7 +209,7 @@ $('#lessonList').addEventListener('change', e => {
   const f = e.target.dataset.f; if (!f) return;
   const l = findLesson(e.target), it = l.items.find(x => x.id === e.target.closest('[data-item]').dataset.item);
   it[f] = e.target.value.trim();
-  if (f === 'en') delete it.scene;   // 英文改了，原本的情境可能對不上，下次重新設計
+  if (f === 'en') { delete it.scene; delete it.vary; }   // 英文改了，原本的情境、換句話說可能對不上，下次重新設計
   save(); toast('已更新');
 });
 $('#lessonList').addEventListener('click', e => {

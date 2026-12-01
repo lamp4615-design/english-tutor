@@ -128,7 +128,7 @@ function setRecording(on, t = PRACTICE_REC) {
 async function gradeRecording(blob, info = {}, again = false) {
   const s = session;
   if (!s || s.answered !== again) return;
-  const it = current(), i = s.i, shadow = s.mode === 'shadow';
+  const it = current(), i = s.i, shadow = s.mode === 'shadow', t = target(it, s.mode);
   stopRtClock();
   if (s.recUrl) URL.revokeObjectURL(s.recUrl);
   s.recUrl = URL.createObjectURL(blob);
@@ -146,7 +146,7 @@ async function gradeRecording(blob, info = {}, again = false) {
       ? await gemini(SHADOW_PROMPT, `學生跟讀的英文：${it.en}\n學生的錄音如下。`, audio, audioModel())
       : s.mode === 'scene'
       ? await gemini(SCENE_AUDIO_PROMPT, sceneInput(it) + '\n學生的錄音如下。', audio, audioModel())
-      : await gemini(AUDIO_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的錄音如下。`, audio, audioModel());
+      : await gemini(AUDIO_PROMPT, `中文：${t.zh}\n課文原句：${t.en}\n學生的錄音如下。`, audio, audioModel());
     if (session !== s || s.i !== i) return;   // 等 Gemini 的時候已經換題或結束了
     const heard = String(r.heard || '').trim();
     if (!heard) { busy(false); toast('沒有聽到英文，請再說一次'); return; }

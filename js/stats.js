@@ -67,15 +67,72 @@ function logAnswer(r) {
   if (r.pronunciation) { s.pr = (s.pr || 0) + clampScore(r.pronunciation.score); s.prn = (s.prn || 0) + 1; }
   // 開口時間：rt＝總秒數、rtn＝次數，給「進度」畫反應速度的趨勢
   if (r.rt != null) { s.rt = Math.round(((s.rt || 0) + r.rt) * 10) / 10; s.rtn = (s.rtn || 0) + 1; }
+  // 換句話說：vn＝練了幾句、vok＝說對幾句（套用句型的能力，給教練信用）
+  if (r.mode === 'vary') { s.vn = (s.vn || 0) + 1; if (r.verdict === 'correct') s.vok = (s.vok || 0) + 1; }
+  if (r.mode === 'chat') s.cn = (s.cn || 0) + 1;   // 情境對話說了幾句
 }
 function goal() { return +db.stats.goal || 10; }
+
+// ---------- 常唸錯的音和字 ----------
+// 每天 pe＝{問題類型: 次數}（每 10 句錄音錯幾次，給「進度」畫趨勢、挑專練）
+// db.stats.pw＝常唸錯的字 { 字: { w 原本的寫法, n 唸錯幾次, ok 之後連續唸對幾次, at 最後唸錯, okAt 最後唸對, cat, kk, tip } }
+// 唸錯過的字，之後在錄音裡說到、又沒被挑出來，就算唸對一次；連續唸對 PW_DONE 次算改善了（再唸錯會回到清單）
+const PW_DONE = 3, PW_MAX = 150;
+const wkey = w => String(w || '').toLowerCase().replace(/[’‘]/g, "'").replace(/^[^a-z']+|[^a-z']+$/g, '');
+// p＝Gemini 的 pronunciation；heard＝Gemini 聽到的句子。回傳這次唸對的「以前唸錯過、還沒改善」的字
+// day＝false：只記字，不記進每天的次數（情境對話只挑明顯唸錯的字、沒有發音分數，算進「每 10 句錄音」會不準）
+function logPron(p, heard, now = Date.now(), day = true) {
+  if (!p) return [];
+  const s = dayStat(dayKey(now), true), pw = db.stats.pw || (db.stats.pw = {}), bad = new Set();
+  list(p.items).forEach(x => {
+    const k = wkey(x.word);
+    if (!k) return;
+    const cat = pronCat(x.cat);
+    if (day) { s.pe = s.pe || {}; s.pe[cat] = (s.pe[cat] || 0) + 1; }
+    if (bad.has(k)) return;
+    bad.add(k);
+    const e = pw[k] || (pw[k] = { w: k === 'i' ? 'I' : k, n: 0, ok: 0 });
+    Object.assign(e, { n: e.n + 1, ok: 0, at: now, cat });
+    if (x.kk) e.kk = String(x.kk);
+    if (x.tip) e.tip = String(x.tip);
+  });
+  const fixed = [];
+  new Set(String(heard || '').split(/\s+/).map(wkey)).forEach(k => {
+    const e = pw[k];
+    if (!e || bad.has(k)) return;
+    if ((e.ok || 0) < PW_DONE) fixed.push(e.w || k);
+    e.ok = (e.ok || 0) + 1;
+    e.okAt = now;
+  });
+  trimPw(pw);
+  return fixed;
+}
+// 清單太長時，先丟掉改善很久的字，再丟最久沒唸錯的
+function trimPw(pw) {
+  const ks = Object.keys(pw);
+  if (ks.length <= PW_MAX) return;
+  const done = k => (pw[k].ok || 0) >= PW_DONE ? 0 : 1, last = k => Math.max(pw[k].at || 0, pw[k].okAt || 0);
+  ks.sort((a, b) => done(a) - done(b) || last(a) - last(b))
+    .slice(0, ks.length - PW_MAX).forEach(k => delete pw[k]);
+}
+const pwActive = () => Object.values(db.stats.pw || {}).filter(e => (e.ok || 0) < PW_DONE).sort((a, b) => b.n - a.n || (b.at || 0) - (a.at || 0));
+const pwDone = () => Object.values(db.stats.pw || {}).filter(e => (e.ok || 0) >= PW_DONE);
+const pwGet = w => (db.stats.pw || {})[wkey(w)];
+// 最近 days 天，各種發音問題的次數（不含「其他」，太籠統沒辦法專練）
+function pronWeak(days = 14) {
+  const t = {}, today = dayKey(Date.now());
+  for (let i = 0; i < days; i++) Object.entries(dayStat(addDays(today, -i)).pe || {}).forEach(([k, c]) => { if (k !== '其他') t[k] = (t[k] || 0) + c; });
+  return Object.entries(t).sort((a, b) => b[1] - a[1]);
+}
 
 // ---------- 今日任務 ----------
 // 待複習太多（超過目標兩倍）時，今天只排目標的量，其他的平均分到之後幾天，不讓人一打開就有壓力
 function todayPlan() {
   const items = allItems('all'), now = Date.now();
   const due = items.filter(it => it.attempts > 0 && it.due <= now).sort((a, b) => a.due - b.due);
-  const fresh = items.filter(it => it.attempts === 0);
+  // 新句子：「我的句子」（自己想說的話）排在課文前面
+  const mine = new Set(((mineLesson() || {}).items || []).map(it => it.id));
+  const fresh = items.filter(it => it.attempts === 0).sort((a, b) => mine.has(b.id) - mine.has(a.id));
   const done = dayStat(dayKey(now)).n;
   const left = Math.max(goal() - done, 0);
   const size = left || 5;
@@ -99,8 +156,10 @@ function renderToday() {
   $('#ringFg').closest('svg').classList.toggle('done', pct >= 1);
   $('#todayN').textContent = p.left ? `今天 ${p.done} / ${g} 句` : '今天的目標完成了 🎉';
   const nr = p.queue.filter(it => it.attempts > 0).length, nf = p.queue.length - nr;
-  $('#todayPlan').textContent = !p.queue.length ? '所有句子都練過了，可以到「課文」加新的'
-    : (p.left ? '接下來：' : '想多練的話：') + [nr && `複習 ${nr} 句`, nf && `新句子 ${nf} 句`].filter(Boolean).join('＋') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
+  const mine = new Set(((mineLesson() || {}).items || []).map(it => it.id)), nm = p.queue.filter(it => mine.has(it.id)).length;
+  $('#todayPlan').textContent = !p.queue.length ? '所有句子都練過了，可以到「課文」加新的，或用「🙋 我想說…」收自己想說的話'
+    : (p.left ? '接下來：' : '想多練的話：') + [nr && `複習 ${nr} 句`, nf && `新句子 ${nf} 句`].filter(Boolean).join('＋') +
+      (nm ? `（其中 📝 我的句子 ${nm} 句）` : '') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
   $('#streak').innerHTML = `<b>🔥 ${st.current}</b>連續天數${st.restLeft ? '' : '<br>本週補休已用'}`;
   $('#todayBtn').textContent = p.left ? '開始今天的練習' : '再多練 5 句';
   $('#todayBtn').disabled = !p.queue.length;
@@ -115,6 +174,7 @@ function renderToday() {
   $('#levels').innerHTML = LEVELS.map(([icon, name], i) => `<span>${icon} ${name} ${c[i]}</span>`).join('');
   renderCalendar(st);
   renderLetter();
+  renderFocus();
   ensureLetter();
 }
 $('#todayBtn').onclick = () => {
@@ -179,6 +239,9 @@ function cheers(sess) {
     const avg = timed.reduce((x, y) => x + y.r.rt, 0) / timed.length;
     if (pn >= 5 && avg <= ps / pn - 0.3) out.push(`⚡ 這次平均 ${avg.toFixed(1)} 秒就開口，比最近一週快了 ${(ps / pn - avg).toFixed(1)} 秒！`);
   }
+  // 以前唸錯過的字，這次說到又唸對了
+  const fixedW = [...new Set(res.flatMap(x => (x.r && x.r.fixed) || []))];
+  if (fixedW.length) out.push(`🗣️ 以前唸錯過的 ${fixedW.slice(0, 4).join('、')}${fixedW.length > 4 ? ` 等 ${fixedW.length} 個字` : ''}，這次唸對了！`);
   if (!out.length) out.push(`💪 完成 ${res.length} 句，每一句都在累積。`);
   return out;
 }

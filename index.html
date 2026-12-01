@@ -98,6 +98,8 @@ b.w{margin-right:8px}
 .kk{color:var(--muted);margin-right:4px}
 .word{border-top:1px solid var(--line);padding:8px 0}
 .speak.loading{opacity:.4}
+.ptag{font-size:12px;background:var(--mid-bg);color:var(--mid);padding:1px 8px;border-radius:6px;margin-right:6px;white-space:nowrap}
+h3.sub{font-size:15px;margin:14px 0 2px}
 @media (max-width:420px){.subs{grid-template-columns:1fr}}
 #result audio{width:100%;margin:6px 0;height:36px}
 .today-top{display:flex;align-items:center;gap:14px;margin-bottom:12px}
@@ -112,6 +114,9 @@ b.w{margin-right:8px}
 .streak b{display:block;font-size:24px;color:var(--mid)}
 .btn.big{width:100%;padding:13px;font-size:17px}
 .welcome{background:var(--mid-bg);color:var(--mid);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:15px}
+.focus{display:flex;align-items:center;gap:8px;background:var(--soft);border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:15px}
+.focus .t{flex:1;min-width:0}
+.focus .btn{flex:none}
 .levels{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--muted)}
 .levels span{background:var(--bg);border-radius:8px;padding:2px 10px}
 .lbar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--line);margin:6px 0 0}
@@ -196,6 +201,11 @@ b.w{margin-right:8px}
 .msg .zh2{font-size:14px;color:var(--muted);margin-top:2px}
 .msg .fb{font-size:14px;margin-top:4px;text-align:left}
 .msg .fb ins{font-weight:600}
+.msg .fb > div{margin-top:2px}
+.saved-tag{font-size:13px;color:var(--accent)}
+.want-opt{border-top:1px solid var(--line);padding:10px 0}
+.want-opt .w{font-size:17px}
+.keep{font-size:13px;padding:2px 8px;margin-left:4px}
 .car-en{font-size:19px;color:var(--accent);min-height:1.6em;margin-bottom:14px}
 .car-ctl{display:flex;gap:12px;margin-bottom:6px}
 .car-ctl .btn{flex:1;font-size:28px;padding:14px 0}
@@ -231,6 +241,7 @@ b.w{margin-right:8px}
       <div class="streak" id="streak"></div>
     </div>
     <div class="welcome hidden" id="welcome"></div>
+    <div class="focus hidden" id="focus"></div>
     <button class="btn primary big" id="todayBtn"></button>
     <div class="levels" id="levels"></div>
   </div>
@@ -238,8 +249,22 @@ b.w{margin-right:8px}
   <div class="card hidden letter" id="letterCard">
     <h2>📬 這週的教練信</h2>
     <div id="letterText"></div>
-    <div class="actions"><span class="grow"></span><button class="btn small" id="letterDone">看完了</button></div>
+    <div class="actions"><span class="grow"></span><button class="btn small" id="letterDone">看完了</button><button class="btn small primary hidden" id="letterGo" data-focus>照這個重點練</button></div>
   </div>
+
+  <div class="card" id="wantCard">
+    <h2>🙋 我想說…</h2>
+    <p class="muted" style="margin-top:-6px">生活中想說卻說不出來的話，用中文說出來（可以順便說情境），Gemini 教你英文怎麼說，收進「📝 我的句子」每天練。</p>
+    <textarea id="wantText" class="hidden" rows="2" placeholder="例如：跟同事說我今天要早點走，要去接小孩" autocomplete="off"></textarea>
+    <div class="actions">
+      <button class="btn mic primary" id="wantMic">🎤 用中文說</button>
+      <span class="grow"></span>
+      <button class="btn small" id="wantType">⌨️ 打字</button>
+      <button class="btn primary hidden" id="wantSend">問 Gemini</button>
+    </div>
+    <div id="wantResult" class="hidden"></div>
+  </div>
+
 
   <div class="card hidden" id="calCard">
     <div class="cal-head"><h2>練習日曆</h2><span class="muted" id="calNote"></span></div>
@@ -259,9 +284,10 @@ b.w{margin-right:8px}
           <option value="all">全部依序</option>
         </select></div>
         <div><label>題型</label><select id="selType">
-          <option value="oral">🗣️ 口說（跟讀 → 看中文說 → 情境反應）</option>
+          <option value="oral">🗣️ 口說（跟讀 → 看中文說 → 情境反應 → 換句話說）</option>
           <option value="speak">💬 看中文說英文</option>
           <option value="scene">🎭 情境反應</option>
+          <option value="vary">🔄 換句話說（同一個句型說新的事）</option>
           <option value="shadow">🗣️ 跟讀</option>
           <option value="smart">智慧（聽、排、填空、說輪流）</option>
           <option value="listen">👂 聽音選意思</option>
@@ -342,11 +368,15 @@ b.w{margin-right:8px}
     <div class="muted" id="chatScene"></div>
     <div id="chatLog"></div>
     <div id="chatInput">
-      <textarea id="chatText" rows="2" placeholder="用英文回答，或按 🎤 用說的" autocomplete="off" spellcheck="false"></textarea>
+      <div class="sec hidden" id="chatHintBox"></div>
+      <div class="rt hidden" id="chatRtBox" aria-live="off"><div class="rt-bar"><i id="chatRtFill"></i></div><span id="chatRtText"></span></div>
+      <textarea id="chatText" rows="2" placeholder="用英文回答，按 Enter 送出" autocomplete="off" spellcheck="false"></textarea>
       <div class="actions">
-        <button class="btn" id="chatMic">🎤 錄音</button>
+        <button class="btn mic" id="chatMic">🎤 錄音</button>
+        <button class="btn" id="chatHint" title="不知道怎麼回的時候，看一句可以說的">💡 可以這樣回</button>
         <button class="btn" id="chatZh">看中文</button>
         <span class="grow"></span>
+        <button class="btn small hidden" id="chatType" title="改用打字回答">⌨️ 打字</button>
         <button class="btn primary" id="chatSend">送出</button>
       </div>
     </div>
@@ -371,13 +401,17 @@ b.w{margin-right:8px}
     <div id="pronChart"></div>
   </div>
   <div class="card">
+    <h2>🗣️ 常唸錯的音和字</h2>
+    <div id="pronWeak"></div>
+  </div>
+  <div class="card">
     <h2>錯誤類型的變化</h2>
     <p class="muted">每 10 句平均錯幾次，最近 6 週；藍色是這週。用「每 10 句」算，練得少的那週也能公平比較。</p>
     <div id="errTrend"></div>
   </div>
   <div class="card">
     <h2>🎯 弱點專練</h2>
-    <p class="muted">Gemini 會針對你最近常錯的地方，出 5 句課文裡沒有的新句子。能說對沒看過的句子，才代表真的會用這個規則。</p>
+    <p class="muted">Gemini 會針對你最近常錯的地方，出 5 句課文裡沒有的新句子。文法用說的練，能說對沒看過的句子，才代表真的會用這個規則；發音用跟讀練，句子會放進你唸錯過的字。</p>
     <div id="drillList"></div>
   </div>
   <div class="card">
@@ -457,7 +491,7 @@ b.w{margin-right:8px}
     <h2>🗣️ 口說練習</h2>
     <label>首頁「開始今天的練習」用</label>
     <select id="todayType">
-      <option value="oral">口說：新句子先跟讀 → 看中文說英文 → 熟了改成情境反應</option>
+      <option value="oral">口說：新句子先跟讀 → 看中文說英文 → 熟了改成情境反應 → 精熟後情境反應和換句話說輪流</option>
       <option value="speak">全部看中文說英文</option>
       <option value="smart">智慧：聽、排、填空、說輪流（不一定要開口）</option>
     </select>
@@ -492,7 +526,7 @@ b.w{margin-right:8px}
   </div>
   <div class="card">
     <h2>複習規則</h2>
-    <p class="muted">答對的句子會間隔越來越久再出現（1、2、4、7、15、30 天）；部分對的隔天再練；答錯或跳過的下次立刻再練。有按「提示」的題目，答對也算部分對。用說的題目超過開口目標才說出來，答對也先不升級、隔天再練。</p>
+    <p class="muted">答對的句子會間隔越來越久再出現（1、2、4、7、15、30 天）；部分對的隔天再練；答錯或跳過的下次立刻再練。有按「提示」的題目，答對也算部分對。用說的題目超過開口目標才說出來，答對也先不升級、隔天再練。精熟的句子會出「🔄 換句話說」：用同一個句型說新的事；沒說好只退回情境反應那一階、隔天再練，不用從頭來。</p>
   </div>
 </section>
 </main>
@@ -508,6 +542,7 @@ b.w{margin-right:8px}
 <script src="js/modes.js"></script>
 <script src="js/progress.js"></script>
 <script src="js/chat.js"></script>
+<script src="js/want.js"></script>
 <script src="js/car.js"></script>
 <script src="js/lessons.js"></script>
 <script src="js/settings.js"></script>

@@ -7,7 +7,8 @@
 // - 句子文字、課文標題、設定、每日目標：這台改過（跟 base 不同）就用這台的，否則用雲端的
 // 合併結果寫回 local 本身、沿用 local 的課文和句子物件：練習到一半的題目還指著同一個物件，之後的答案不會掉
 const PRACTICE_FIELDS = ['box', 'due', 'attempts', 'correct', 'last', 'lastAnswer', 'lastAt'];
-const DAY_FIELDS = ['n', 'ok', 'car', 'pr', 'prn', 'rt', 'rtn'];
+const DAY_FIELDS = ['n', 'ok', 'car', 'pr', 'prn', 'rt', 'rtn', 'vn', 'vok', 'cn'];
+const DAY_MAPS = ['err', 'pe'];   // {類型: 次數}：err 文法錯誤、pe 發音問題
 const itemText = it => (it.en || '') + '\n' + (it.zh || '');
 
 function syncBase(d) {
@@ -48,6 +49,8 @@ function mergeData(local, remote, base) {
     letters[wk] = l ? Object.assign({}, r, { read: !!(r.read || l.read) }) : r;
   });
   if (Object.keys(letters).length) ls.letters = letters;
+  const pw = mergePw(ls.pw, rs.pw);
+  if (pw) ls.pw = pw;
   if (!(b && ls.goal !== b.goal) && rs.goal !== undefined) ls.goal = rs.goal;
   if (!(b && JSON.stringify(local.settings || {}) !== b.settings)) local.settings = remote.settings || {};
   return local;
@@ -65,6 +68,7 @@ function mergeLesson(l, r, b) {
     if (newer) PRACTICE_FIELDS.forEach(f => { x[f] = ri[f]; });
     // 情境題的情境：另一台比較新、或這台還沒有，就用另一台設計的
     if (ri.scene && (newer || !x.scene)) x.scene = ri.scene;
+    if (ri.vary && (newer || !x.vary)) x.vary = ri.vary;   // 換句話說的新句子也一樣
     if (bi[ri.id] !== undefined && itemText(x) === bi[ri.id]) { x.en = ri.en; x.zh = ri.zh; }
     items.push(x);
   });
@@ -73,6 +77,18 @@ function mergeLesson(l, r, b) {
   if (b && l.title === b.title) l.title = r.title;
   if (r.sourceModified || l.sourceModified) l.sourceModified = Math.max(r.sourceModified || 0, l.sourceModified || 0);
   return l;
+}
+
+// 常唸錯的字：同一個字兩邊都有，用最後有動靜（唸錯或唸對）比較新的那邊；唸錯次數取大的
+function mergePw(l, r) {
+  if (!l && !r) return null;
+  const out = Object.assign({}, r || {});
+  const last = e => Math.max(e.at || 0, e.okAt || 0);
+  Object.entries(l || {}).forEach(([k, e]) => {
+    const o = out[k];
+    out[k] = !o ? e : Object.assign({}, last(e) >= last(o) ? e : o, { n: Math.max(e.n || 0, o.n || 0) });
+  });
+  return out;
 }
 
 // 沒有 base（舊版留下的資料）時不知道哪些是這台多練的，只能每項取大的，避免重複加
@@ -86,8 +102,12 @@ function mergeDays(local, remote, base) {
       const v = add(r[f], l[f], bd && bd[f]);
       if (v || f in d) d[f] = v;
     });
-    new Set(Object.keys(l.err || {}).concat(Object.keys(r.err || {}))).forEach(t => {
-      d.err[t] = add((r.err || {})[t], (l.err || {})[t], bd && (bd.err || {})[t]);
+    DAY_MAPS.forEach(f => {
+      const lm = l[f] || {}, rm = r[f] || {}, bm = bd && (bd[f] || {});
+      const keys = new Set(Object.keys(lm).concat(Object.keys(rm)));
+      if (!keys.size && f !== 'err') return;
+      d[f] = {};
+      keys.forEach(t => { d[f][t] = add(rm[t], lm[t], bm && bm[t]); });
     });
     out[k] = d;
   });

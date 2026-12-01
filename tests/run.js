@@ -451,15 +451,35 @@ function geminiReply(obj) {
 
   // 口說的題型順序：新句子 → 跟讀；練過 → 看中文說英文；熟悉（第 3 階以上）而且有情境 → 情境反應
   const mm = { canRecord: () => true }; vm.createContext(mm);
-  vm.runInContext(fnSrc('modeFor') + '\nthis.modeFor = modeFor;', mm);
+  vm.runInContext(fnSrc('baseMode') + '\n' + fnSrc('modeFor') + '\nthis.modeFor = modeFor;', mm);
   const scn = { scene: '在咖啡店', goal: '點一杯拿鐵', cue: 'Hi, what can I get you?' };
   ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c' }, 'oral') === 'shadow', '口說：新句子先跟讀');
   ok(mm.modeFor({ attempts: 2, box: 1, en: 'a b c' }, 'oral') === 'speak', '口說：練過的看中文說英文');
   ok(mm.modeFor({ attempts: 5, box: 3, en: 'a b c', scene: scn }, 'oral') === 'scene', '口說：熟悉的改成情境反應');
   ok(mm.modeFor({ attempts: 5, box: 3, en: 'a b c' }, 'oral') === 'speak', '情境還沒準備好：先用看中文說英文');
   ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c', scene: scn }, 'scene') === 'scene', '指定情境反應：每句都用情境');
+  // 階梯最上面：精熟（第 5 階以上）情境反應和換句話說輪流
+  const vry = { en: 'I stayed up late to finish the report.', zh: '我熬夜把報告做完。', pattern: 'stay up late', n: 0 };
+  ok(mm.modeFor({ attempts: 7, box: 5, en: 'a b c', scene: scn, vary: vry }, 'oral') === 'vary', '口說：精熟的句子出換句話說');
+  ok(mm.modeFor({ attempts: 8, box: 5, en: 'a b c', scene: scn, vary: vry }, 'oral') === 'scene', '口說：精熟的句子下一次換回情境反應（輪流）');
+  ok(mm.modeFor({ attempts: 7, box: 4, en: 'a b c', scene: scn, vary: vry }, 'oral') === 'scene', '還沒精熟：不出換句話說');
+  ok(mm.modeFor({ attempts: 7, box: 6, en: 'a b c', scene: scn }, 'oral') === 'scene', '換句話說還沒準備好：先用情境反應');
+  ok(mm.modeFor({ attempts: 7, box: 6, en: 'a b c' }, 'oral') === 'speak', '換句話說和情境都沒有：看中文說英文');
+  ok(mm.modeFor({ attempts: 7, box: 5, en: 'a b c', vary: vry }, 'smart') === 'vary' && mm.modeFor({ attempts: 7, box: 5, en: 'a b c' }, 'smart') === 'speak', '智慧模式：精熟後也會出換句話說，沒準備好就自己說');
+  ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c', vary: vry }, 'vary') === 'vary', '指定換句話說：每句都用');
   mm.canRecord = () => false;
   ok(mm.modeFor({ attempts: 0, box: 0, en: 'a b c' }, 'oral') === 'speak', '不能錄音的瀏覽器：跟讀改成看中文說英文');
+
+  // 換句話說沒說好：原句其實會了，只退回第 3 階（情境反應）、明天再練，不用從頭來
+  const v5 = { box: 6, due: now - 1000, attempts: 9, correct: 8 };
+  s.schedule(v5, 'wrong', 'x', 6, 3);
+  ok(v5.box === 3 && v5.due >= now + 864e5 - 1000 && v5.due < now + 2 * 864e5 && v5.last === 'wrong', '換句話說答錯：退到第 3 階、明天再練、列進錯題');
+  const v2 = { box: 2, due: now - 1000, attempts: 3, correct: 2 };
+  s.schedule(v2, 'wrong', 'x', 6, 3);
+  ok(v2.box === 0, '本來就在第 3 階以下：照一般規則');
+  const v6 = { box: 5, due: now - 1000, attempts: 9, correct: 8 };
+  s.schedule(v6, 'correct', 'x', 6, 3);
+  ok(v6.box === 6, '換句話說答對：照常升級');
 }
 
 // ---------- 兩台裝置的資料合併（js/sync.js） ----------
@@ -544,6 +564,89 @@ function geminiReply(obj) {
   // 前端：衝突時合併，不再整份換掉
   const core = fs.readFileSync(path.join(root, 'js/core.js'), 'utf8');
   ok(/mergeRemote\(await run\('loadData'\)\)/.test(core) && !/applyData\(await run\('loadData'\)\)/.test(core), '存檔衝突時合併雲端資料，不丟掉這台的紀錄');
+}
+
+// ---------- 常唸錯的音和字（js/core.js、js/stats.js、js/sync.js） ----------
+{
+  const statsJs = fs.readFileSync(path.join(root, 'js/stats.js'), 'utf8');
+  const coreJs = fs.readFileSync(path.join(root, 'js/core.js'), 'utf8');
+  const grab = (src, re) => { const m = src.match(re); if (!m) throw new Error('找不到 ' + re); return m[0]; };
+  const P = { list: a => (Array.isArray(a) ? a : []).filter(Boolean) };
+  vm.createContext(P);
+  vm.runInContext([
+    'var db = { stats: { days: {} } };',
+    grab(coreJs, /const PRON_CATS = \{[\s\S]*?\n\};/), grab(coreJs, /function pronCat\([\s\S]*?\n}/),
+    grab(statsJs, /function dayKey\([\s\S]*?\n}/), grab(statsJs, /function addDays\([\s\S]*?\n}/), grab(statsJs, /function dayStat\([\s\S]*?\n}/),
+    grab(statsJs, /const PW_DONE.*/), grab(statsJs, /const wkey = .*/), grab(statsJs, /function logPron\([\s\S]*?\n}/), grab(statsJs, /function trimPw\([\s\S]*?\n}/),
+    grab(statsJs, /const pwActive = .*/), grab(statsJs, /const pwDone = .*/), grab(statsJs, /function pronWeak\([\s\S]*?\n}/),
+    'this.api = { logPron, trimPw, pronCat, pwActive, pwDone, pronWeak, dayKey, PW_DONE, PW_MAX, PRON_CATS, get db() { return db; }, set db(v) { db = v; } };'
+  ].join('\n'), P);
+  const A = P.api;
+  ok(A.pronCat('th') === 'th' && A.pronCat('TH 音') === 'th' && A.pronCat('字尾子音') === '字尾子音' && A.pronCat('V/F') === 'v/f', '發音類型：照選項或接近的寫法都歸得到類');
+  ok(A.pronCat('') === '其他' && A.pronCat('鼻音') === '其他' && A.pronCat(undefined) === '其他', '發音類型：對不上的算「其他」');
+  ok(/cat（問題類型，從這些選一個：th、v\/f/.test(coreJs.replace(/\$\{PRON_CAT_NAMES\}/, Object.keys(A.PRON_CATS).join('、'))) && /"kk":"","cat":""/.test(coreJs), '提示詞要 Gemini 標出每個唸錯的字是哪種問題');
+
+  const t0 = new Date(2026, 10, 30, 9).getTime(), key = A.dayKey(t0);
+  A.db = { stats: { days: {} } };
+  const p1 = { items: [{ word: 'Think,', cat: 'th', kk: '[θɪŋk]', tip: '舌尖放牙齒中間' }, { word: 'good', cat: '多加母音' }, { word: 'think', cat: 'th' }] };
+  let fixed = A.logPron(p1, 'I sink this is goo-de.', t0);
+  const pw = A.db.stats.pw;
+  ok(A.db.stats.days[key].pe.th === 2 && A.db.stats.days[key].pe['多加母音'] === 1, '每天記下各種發音問題的次數');
+  ok(pw.think && pw.think.n === 1 && pw.think.w === 'think' && pw.think.kk === '[θɪŋk]' && pw.think.cat === 'th', '唸錯的字記進清單（同一句同一個字只算一次，去掉標點、不分大小寫）');
+  ok(!fixed.length, '第一次唸錯：沒有「唸對了」');
+  fixed = A.logPron({ items: [] }, 'I think this is good.', t0 + 1000);
+  ok(fixed.join('|') === 'think|good' && pw.think.ok === 1 && pw.good.ok === 1, '以前唸錯的字，這次說到又沒被挑出來：算唸對一次：' + fixed.join('|'));
+  A.logPron({ items: [] }, 'think', t0 + 2000);
+  fixed = A.logPron({ items: [] }, 'Think!', t0 + 3000);
+  ok(pw.think.ok === A.PW_DONE && fixed.length === 1, `連續唸對 ${A.PW_DONE} 次：最後一次還會報「唸對了」（畢業那次）`);
+  ok(A.pwDone().some(e => e === pw.think) && !A.pwActive().some(e => e === pw.think), '連續唸對夠多次：從常唸錯的字畢業');
+  fixed = A.logPron({ items: [] }, 'think', t0 + 4000);
+  ok(!fixed.length && pw.think.ok === A.PW_DONE + 1, '已經畢業的字：照樣記，但不再每次都報');
+  A.logPron({ items: [{ word: 'think', cat: 'th' }] }, 'I sink so', t0 + 5000);
+  ok(pw.think.n === 2 && pw.think.ok === 0 && A.pwActive()[0] === pw.think, '畢業後又唸錯：回到清單、唸錯次數累加、排第一');
+  ok(A.logPron(null, 'x', t0).length === 0, '沒有發音分析（打字作答）：不記');
+
+  // 最近兩週最常唸錯的音（不含「其他」）
+  A.db = { stats: { days: {} } };
+  const today = A.dayKey(Date.now());
+  A.db.stats.days[today] = { n: 3, ok: 1, err: {}, car: 0, pe: { th: 2, 其他: 9 } };
+  A.db.stats.days['2000-01-01'] = { n: 3, ok: 1, err: {}, car: 0, pe: { 'r/l': 50 } };
+  const w = A.pronWeak();
+  ok(w.length === 1 && w[0][0] === 'th' && w[0][1] === 2, '弱點只看最近兩週，不列「其他」');
+
+  // 清單太長：先丟改善很久的，再丟最久沒唸錯的
+  const big = {};
+  for (let i = 0; i < A.PW_MAX + 5; i++) big['w' + i] = { w: 'w' + i, n: 1, ok: i < 3 ? 5 : 0, at: 1000 + i, okAt: i < 3 ? 5000 + i : 0 };
+  A.trimPw(big);
+  ok(Object.keys(big).length === A.PW_MAX && !big.w0 && !big.w1 && !big.w2 && !big.w3 && !big.w4 && big.w5 && big['w' + (A.PW_MAX + 4)], '清單太長：先丟已改善的，再丟最舊的');
+
+  // 兩台裝置：每天的發音問題相加、常唸錯的字合併
+  const m = {}; vm.createContext(m);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/sync.js'), 'utf8') + '\nthis.syncBase = syncBase; this.mergeData = mergeData;', m);
+  const d0 = { lessons: [], settings: {}, stats: { days: { '2026-11-30': { n: 2, ok: 1, err: {}, car: 0, pe: { th: 1 } } } } };
+  const bb = m.syncBase(d0), L = JSON.parse(JSON.stringify(d0)), R = JSON.parse(JSON.stringify(d0));
+  L.stats.days['2026-11-30'].pe = { th: 3, 'r/l': 1 };
+  R.stats.days['2026-11-30'].pe = { th: 2 };
+  L.stats.pw = { think: { w: 'think', n: 2, ok: 0, at: 500 }, very: { w: 'very', n: 1, ok: 0, at: 100 } };
+  R.stats.pw = { think: { w: 'think', n: 1, ok: 2, at: 100, okAt: 900 }, light: { w: 'light', n: 1, ok: 0, at: 50 } };
+  m.mergeData(L, R, bb);
+  const pe = L.stats.days['2026-11-30'].pe;
+  ok(pe.th === 4 && pe['r/l'] === 1, '兩台的發音問題次數相加（1＋這台多 2＋另一台多 1）');
+  ok(L.stats.pw.think.ok === 2 && L.stats.pw.think.n === 2 && L.stats.pw.very && L.stats.pw.light, '常唸錯的字：兩邊的都留，同一個字用最近有動靜的那邊、唸錯次數取大的');
+  const L2 = { lessons: [], settings: {}, stats: { days: { '2026-11-30': { n: 1, ok: 0, err: {}, car: 0 } } } };
+  m.mergeData(L2, { lessons: [], settings: {}, stats: { days: { '2026-11-30': { n: 1, ok: 0, err: {}, car: 0 } } } }, null);
+  ok(!('pe' in L2.stats.days['2026-11-30']) && !('pw' in L2.stats), '舊資料沒有發音紀錄：合併後不會多出空欄位');
+
+  // 📝 我的句子：兩台各自建立（id 固定），同步後是同一課、兩邊收的句子都在
+  const lessonsJs = fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8');
+  ok(/const MINE_ID = 'mine';/.test(lessonsJs), '我的句子的課文 id 固定');
+  const mk = (id, en) => ({ id, en, zh: '中', box: 0, due: 0, attempts: 0, correct: 0, last: null, lastAnswer: '', lastAt: 0 });
+  const s0 = { lessons: [], settings: {}, stats: { days: {} } }, b0 = m.syncBase(s0);
+  const La = JSON.parse(JSON.stringify(s0)), Rb = JSON.parse(JSON.stringify(s0));
+  La.lessons.push({ id: 'mine', title: '📝 我的句子', mine: true, items: [mk('x', "I'd like a latte.")] });
+  Rb.lessons.push({ id: 'mine', title: '📝 我的句子', mine: true, items: [mk('y', 'A medium, please.')] });
+  m.mergeData(La, Rb, b0);
+  ok(La.lessons.length === 1 && La.lessons[0].items.map(i => i.id).sort().join() === 'x,y', '兩台各自收的我的句子：合成同一課，兩邊的句子都在');
 }
 
 // ---------- 長課文分段整理（js/lessons.js） ----------

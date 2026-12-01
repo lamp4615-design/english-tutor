@@ -60,20 +60,25 @@ async function startSession(queue, type = 'smart', intro = '') {
   $('#home').classList.add('hidden');
   $('#summary').classList.add('hidden');
   $('#quiz').classList.remove('hidden');
-  // 情境反應題要先請 Gemini 設計情境（整批一次，存在句子裡，下次直接用）
-  const need = queue.filter(it => wantsScene(it, type) && sceneStale(it));
-  if (need.length) {
-    showPreparing('Gemini 正在設計生活情境…');
-    try { await makeScenes(need); } catch (e) { toast('情境準備失敗，這次先用看中文說英文：' + e.message); }
+  // 情境反應、換句話說要先請 Gemini 準備（整批一次，存在句子裡，下次直接用）；兩種同時準備
+  const uniq = a => [...new Set(a)];
+  const needS = uniq(queue.filter(it => wantsScene(it, type) && sceneStale(it)));
+  const needV = uniq(queue.filter(it => wantsVary(it, type) && varyStale(it)));
+  if (needS.length || needV.length) {
+    showPreparing(needV.length ? 'Gemini 正在準備題目（情境、換句話說）…' : 'Gemini 正在設計生活情境…', needV.length && !needS.length ? MODES.vary : MODES.scene);
+    await Promise.all([
+      needS.length && makeScenes(needS).catch(e => toast('情境準備失敗，這次先用看中文說英文：' + e.message)),
+      needV.length && makeVaries(needV).catch(e => toast('換句話說準備失敗，這次先用別的題型：' + e.message))
+    ]);
     if (session !== s) return;
   }
   showQuestion();
 }
-function showPreparing(text) {
+function showPreparing(text, m = MODES.scene) {
   $('#progText').textContent = '準備中…';
   $('#progBar').style.width = '0%';
   ['#qIntro', '#qZh', '#qHint', '#rtBox', '#result', '#nextActions', '#askActions', '#answer'].forEach(s => $(s).classList.add('hidden'));
-  $('#qMode').textContent = '🎭 情境反應';
+  $('#qMode').textContent = `${m.icon} ${m.name}`;
   $('#qPrompt').textContent = text;
   $('#modeArea').innerHTML = '';
 }
@@ -81,7 +86,7 @@ function current() { return session.queue[session.i]; }
 const rtTarget = () => db.settings.rtTarget == null ? 5 : +db.settings.rtTarget;
 const todayType = () => db.settings.todayType || 'oral';
 // 用說的題型：會量開口時間、說完自動送出
-const VOICE_MODES = ['speak', 'scene'];
+const VOICE_MODES = ['speak', 'scene', 'vary'];
 function showQuestion() {
   const it = current(), n = session.queue.length;
   cancelRecording();
@@ -163,7 +168,7 @@ function setBusy(b, label) {
 $('#hintBtn').onclick = () => {
   const m = MODES[session.mode];
   if (m.hint) { m.hint(current()); return; }
-  const words = current().en.split(/\s+/);
+  const words = target(current(), session.mode).en.split(/\s+/);
   session.hints = Math.min(session.hints + 1, words.length);
   $('#qHint').textContent = '提示：' + words.slice(0, session.hints).join(' ') + (session.hints < words.length ? ' …' : '');
   $('#qHint').classList.remove('hidden');
@@ -189,18 +194,18 @@ async function submit() {
   if (!session || session.answered) return;
   const ans = $('#answer').value.trim();
   if (!ans) { toast('請先輸入英文，或按 🎤 錄音'); return; }
-  const it = current();
-  // 和課文原句一模一樣（不看大小寫、標點）就不用等 Gemini
+  const it = current(), t = target(it, session.mode);
+  // 和課文原句（換句話說是參考說法）一模一樣（不看大小寫、標點）就不用等 Gemini
   const norm = s => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (norm(ans) === norm(it.en)) {
-    finish(ans, { verdict: 'correct', good: '和課文原句一模一樣，完全正確！', errors: [], corrected: '', natural: [], note: '' });
+  if (norm(ans) === norm(t.en)) {
+    finish(ans, { verdict: 'correct', good: session.mode === 'vary' ? '和參考說法一模一樣，句型套得很好！' : '和課文原句一模一樣，完全正確！', errors: [], corrected: '', natural: [], note: '' });
     return;
   }
   setBusy(true);
   try {
     const r = session.mode === 'scene'
       ? await gemini(SCENE_GRADE_PROMPT, sceneInput(it) + `\n學生的英文：${ans}`)
-      : await gemini(GRADE_PROMPT, `中文：${it.zh}\n課文原句：${it.en}\n學生的英文：${ans}`);
+      : await gemini(GRADE_PROMPT, `中文：${t.zh}\n課文原句：${t.en}\n學生的英文：${ans}`);
     if (!VERDICT[r.verdict]) r.verdict = 'partial';
     finish(ans, r);
   } catch (e) {
@@ -220,9 +225,12 @@ function finish(ans, r) {
   const t = rtTarget();
   r.rt = VOICE_MODES.includes(session.mode) && r.audio && session.onsetAt != null ? Math.round((session.onsetAt - session.shownAt) / 100) / 10 : null;
   r.slow = r.rt != null && !!t && r.rt > t && r.verdict === 'correct' && !usedHint;
+  r.mode = session.mode;
   if (ans) logAnswer(r);   // 跳過的不算進今天的量
-  schedule(it, usedHint ? 'partial' : r.slow ? 'slow' : r.verdict, ans, MODES[session.mode].cap);
-  session.results.push({ item: it, answer: ans, r, prevLevel, mode: session.mode });
+  if (r.audio && r.pronunciation) r.fixed = logPron(r.pronunciation, ans);   // 記下唸錯的音和字；以前唸錯過、這次唸對的也記
+  schedule(it, usedHint ? 'partial' : r.slow ? 'slow' : r.verdict, ans, MODES[session.mode].cap, MODES[session.mode].floor);
+  const tg = target(it, session.mode);
+  session.results.push({ item: it, answer: ans, r, prevLevel, mode: session.mode, en: tg.en, zh: tg.zh });
   $('#modeArea').querySelectorAll('.opt, .chip, input').forEach(x => x.disabled = true);
   $('#qZh').classList.remove('hidden');
   renderResult(it, ans, r, usedHint);
@@ -239,7 +247,8 @@ function finish(ans, r) {
 
 // cap：這種題型答對最多升到第幾階。簡單的題型（聽力、重組、克漏字、跟讀）升不到「精熟」，要自己說得出來才算真的會
 // slow：答對了，但超過開口目標才說出來。不升級，明天再練一次，練到看到就能馬上說
-function schedule(it, verdict, ans, cap = INTERVALS.length - 1) {
+// floor：沒說好時最多退到第幾階（換句話說：原句其實會了，退回情境反應那一階、明天再練）
+function schedule(it, verdict, ans, cap = INTERVALS.length - 1, floor) {
   const now = Date.now();
   it.attempts++;
   if (verdict === 'slow') {
@@ -250,6 +259,9 @@ function schedule(it, verdict, ans, cap = INTERVALS.length - 1) {
     // 已經到這種題型的上限：階段不升，但至少隔這種題型的間隔再出現（不然到期的句子答對了還是一直留在待複習）
     if (it.box < cap) { it.box++; it.due = now + INTERVALS[it.box] * DAY; }
     else it.due = Math.max(it.due || 0, now + INTERVALS[cap] * DAY);
+  } else if (floor != null && it.box > floor) {
+    it.box = floor;
+    it.due = now + INTERVALS[1] * DAY;
   } else {
     it.box = verdict === 'partial' ? 1 : 0;
     it.due = now + INTERVALS[it.box] * DAY;
@@ -271,7 +283,7 @@ function sayBtns(text, withSlow) {
 }
 
 function renderResult(it, ans, r, usedHint, again) {
-  const scene = session.mode === 'scene';
+  const scene = session.mode === 'scene', vary = session.mode === 'vary', t = target(it, session.mode);
   const errs = list(r.errors).map(e => `
     <div class="err"><span class="tag">${esc(e.type || '錯誤')}</span>
       ${e.wrong ? `<del>${esc(e.wrong)}</del> → ` : ''}<ins>${esc(e.fix)}</ins>
@@ -279,7 +291,7 @@ function renderResult(it, ans, r, usedHint, again) {
       ${e.rule ? `<div class="muted">📌 ${esc(e.rule)}</div>` : ''}
       ${e.example ? `<div class="muted">例：${esc(e.example)} ${sayBtns(e.example)}</div>` : ''}</div>`).join('');
   const showCorrected = r.corrected && r.corrected.trim() !== ans.trim();
-  const natural = list(r.natural).filter(s => s.trim() !== it.en.trim());
+  const natural = list(r.natural).filter(s => s.trim() !== t.en.trim());
   $('#result').innerHTML = `
     ${again ? '<div class="again-tag">🔁 再說一次的結果（練習用，不影響複習排程）</div>' : ''}
     <span class="verdict v-${r.verdict}">${VERDICT[r.verdict]}</span>
@@ -287,19 +299,30 @@ function renderResult(it, ans, r, usedHint, again) {
     ${usedHint ? '<span class="muted">（有用提示，下次會提早複習）</span>' : ''}
     ${r.slow ? `<div class="slow-note">答對了！不過想了 ${r.rt.toFixed(1)} 秒才開口（目標 ${rtTarget()} 秒），這句先不升級，明天再練，練到一看到就能說。</div>` : ''}
     ${r.good ? `<div class="good">👍 ${esc(r.good)}</div>` : ''}
+    ${fixedLine(r.fixed)}
     ${ans ? `<div class="line"><b>${r.audio ? 'Gemini 聽到' : '你的回答'}</b>${esc(ans)}</div>` : ''}
     ${r.audio && session.recUrl ? `<div class="line"><b>你的錄音</b></div><audio controls src="${session.recUrl}"></audio>` : ''}
     ${r.tone ? `<div class="line"><b>語氣</b>${esc(r.tone)}</div>` : ''}
     ${errs}
     ${showCorrected ? `<div class="line"><b>修正後</b><ins>${esc(r.corrected)}</ins> ${sayBtns(r.corrected)}</div>` : ''}
-    <div class="line"><b>${scene ? '課文的說法' : '課文原句'}</b>${esc(it.en)} ${sayBtns(it.en, true)}</div>
-    ${natural.length ? `<div class="line"><b>更自然的說法</b>${natural.map(s => `<div>${esc(s)} ${sayBtns(s)}</div>`).join('')}</div>` : ''}
+    ${vary ? `<div class="line"><b>參考說法</b>${esc(t.en)} ${sayBtns(t.en, true)}</div>
+      <div class="line muted"><b>課文原句</b>${esc(it.en)}${t.pattern ? `（句型：${esc(t.pattern)}）` : ''}</div>`
+    : `<div class="line"><b>${scene ? '課文的說法' : '課文原句'}</b>${esc(it.en)} ${sayBtns(it.en, true)}</div>`}
+    ${natural.length ? `<div class="line"><b>更自然的說法</b>${natural.map(s => `<div>${esc(s)} ${sayBtns(s)}${keepBtn(s)}</div>`).join('')}</div>` : ''}
     ${r.note ? `<div class="line muted">💡 ${esc(r.note)}</div>` : ''}
-    ${renderPron(r.pronunciation, it)}
+    ${renderPron(r.pronunciation, t)}
     ${list(r.practice).length ? `<div class="sec"><h3>📝 練習建議</h3><ol>${list(r.practice).map(s => `<li>${esc(s)}</li>`).join('')}</ol></div>` : ''}`;
   $('#result').classList.remove('hidden');
 }
 
+// 以前唸錯過的字這次唸對了；連續唸對到 PW_DONE 次的，從常錯清單畢業
+function fixedLine(fixed) {
+  const f = list(fixed);
+  if (!f.length) return '';
+  const grads = f.filter(w => (pwGet(w) || {}).ok === PW_DONE);
+  return `<div class="good">✅ 以前唸錯過的 ${f.map(w => `<b>${esc(w)}</b>`).join('、')}，這次唸對了` +
+    (grads.length ? `；${grads.map(esc).join('、')} 已經連續唸對 ${PW_DONE} 次，從常唸錯的字畢業 🎓` : '') + '</div>';
+}
 function renderPron(p, it) {
   if (!p) return '';
   const d = p.detail || {};
@@ -313,16 +336,29 @@ function renderPron(p, it) {
     ${p.intonation ? `<div class="line"><b>語調</b>${esc(p.intonation)}</div>` : ''}
     ${list(p.linking).length ? `<div class="line"><b>連音</b>${list(p.linking).map(x =>
       `<div>🔗 ${esc(x.phrase)} → <b class="w">${esc(x.how)}</b><span class="muted">${esc(x.comment)}</span></div>`).join('')}</div>` : ''}
-    ${list(p.items).map(x => `<div class="word">
-      <div>🔸 <b class="w">${esc(x.word)}</b>${x.kk ? `<span class="kk">${esc(x.kk)}</span>` : ''} ${x.word ? sayBtns(x.word, true) : ''}</div>
+    ${list(p.items).map(x => { const e = pwGet(x.word); return `<div class="word">
+      <div>🔸 <b class="w">${esc(x.word)}</b>${x.kk ? `<span class="kk">${esc(x.kk)}</span>` : ''} ${x.word ? sayBtns(x.word, true) : ''}
+        ${pronCat(x.cat) !== '其他' ? `<span class="ptag">${esc(pronCat(x.cat))}</span>` : ''}${e && e.n >= 2 ? `<span class="muted">（第 ${e.n} 次唸錯）</span>` : ''}</div>
       ${x.heard_as && !FOREIGN_SCRIPT.test(x.heard_as) ? `<div class="muted">聽起來像：${esc(x.heard_as)}</div>` : ''}
       <div>${esc(x.issue)}</div>
-      ${x.tip ? `<div class="muted">👉 ${esc(x.tip)}</div>` : ''}</div>`).join('')}
+      ${x.tip ? `<div class="muted">👉 ${esc(x.tip)}</div>` : ''}</div>`; }).join('')}
     ${p.comment ? `<div class="muted" style="margin-top:8px">${esc(p.comment)}</div>` : ''}
   </div>`;
 }
 function clampScore(n) { return Math.max(1, Math.min(5, Math.round(Number(n) || 3))); }
-$('#result').addEventListener('click', e => { const b = e.target.closest('[data-say]'); if (b) playVoice(b, b.dataset.say, !!b.dataset.slow); });
+// 「更自然的說法」想學起來：收進「📝 我的句子」（中文、情境跟這一題一樣），之後每天練
+const keepBtn = en => allItems('all').some(it => normEn(it.en) === normEn(en)) ? ' <span class="saved-tag">✓ 已收</span>'
+  : ` <button class="btn small keep" data-keep="${esc(en)}" title="收進「我的句子」，之後每天練">＋ 收進我的句子</button>`;
+$('#result').addEventListener('click', e => {
+  const b = e.target.closest('[data-say]');
+  if (b) { playVoice(b, b.dataset.say, !!b.dataset.slow); return; }
+  const k = e.target.closest('[data-keep]');
+  if (!k || !session) return;
+  const it = current(), vary = session.mode === 'vary';
+  const added = addMine(k.dataset.keep, target(it, session.mode).zh, { from: 'natural', scene: !vary && it.scene && it.scene.goal ? Object.assign({}, it.scene, { n: 0 }) : undefined });
+  k.outerHTML = '<span class="saved-tag">✓ 已收</span>';
+  if (added) toast('已收進「我的句子」，之後每天的練習會出現');
+});
 $('#nextBtn').onclick = next;
 function next() {
   if (!session) return;
@@ -337,6 +373,9 @@ function showSummary() {
   const tally = {};
   res.forEach(x => (x.r.errors || []).forEach(e => { const t = e.type || '其他'; tally[t] = (tally[t] || 0) + 1; }));
   const top = Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const ptally = {};
+  res.forEach(x => list(x.r.pronunciation && x.r.pronunciation.items).forEach(p => { const c = pronCat(p.cat); if (c !== '其他') ptally[c] = (ptally[c] || 0) + 1; }));
+  const ptop = Object.entries(ptally).sort((a, b) => b[1] - a[1]).slice(0, 3);
   // 答錯的、還有答對但想太久的，都列進「要再加強」，重練時一起練
   const missed = res.filter(x => x.r.verdict !== 'correct' || x.r.slow);
   const slowN = missed.filter(x => x.r.slow).length;
@@ -356,9 +395,10 @@ function showSummary() {
     </div>
     ${byMode.length > 1 ? `<p class="muted">這次練了：${byMode.map(([k, c]) => `${MODES[k].icon} ${MODES[k].name} ${c}`).join('・')}</p>` : ''}
     ${top.length ? `<p><b>最常犯的錯誤：</b>${top.map(([t, c]) => `${esc(t)}（${c} 次）`).join('、')}</p>` : ''}
+    ${ptop.length ? `<p><b>發音要注意：</b>${ptop.map(([t, c]) => `${esc(t)}（${c} 次）`).join('、')} <span class="muted">到「進度」的 🎯 專練可以針對這個音跟讀</span></p>` : ''}
     ${missed.length ? `<h2>要再加強的句子</h2><div class="overflow"><table>
       <tr><th>中文</th><th>正確英文</th><th>你的回答</th></tr>
-      ${missed.map(x => `<tr><td>${esc(x.item.zh)}</td><td>${esc(x.item.en)}</td><td>${esc(x.answer || '（跳過）')}${x.r.slow ? ` <span class="muted">⏱ 想了 ${x.r.rt.toFixed(1)} 秒</span>` : ''}</td></tr>`).join('')}
+      ${missed.map(x => `<tr><td>${esc(x.zh)}</td><td>${esc(x.en)}${x.mode === 'vary' ? ` <span class="muted">🔄</span>` : ''}</td><td>${esc(x.answer || '（跳過）')}${x.r.slow ? ` <span class="muted">⏱ 想了 ${x.r.rt.toFixed(1)} 秒</span>` : ''}</td></tr>`).join('')}
     </table></div>` : '<p>全部答對，太厲害了！</p>'}
     <div class="actions">
       ${missed.length ? `<button class="btn primary" id="retryBtn">${slowN ? '重練錯題和想比較久的' : '重練這次的錯題'}</button>` : ''}
