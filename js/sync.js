@@ -9,21 +9,48 @@
 const PRACTICE_FIELDS = ['box', 'due', 'attempts', 'correct', 'last', 'lastAnswer', 'lastAt'];
 const DAY_FIELDS = ['n', 'ok', 'car', 'pr', 'prn', 'rt', 'rtn', 'vn', 'vok', 'cn'];
 const DAY_MAPS = ['err', 'pe'];   // {類型: 次數}：err 文法錯誤、pe 發音問題
-const itemText = it => (it.en || '') + '\n' + (it.zh || '');
+// 句子的文字和檢查標記（checked＝按過「✓ 沒問題」、tr＝中文是 Gemini 翻的）一起算「這台改過沒」
+// 沒有標記的句子，字串跟舊版一樣（en\nzh），舊的 base 照樣比得出來
+const EDIT_FIELDS = ['en', 'zh', 'checked', 'tr'];
+const itemText = it => (it.en || '') + '\n' + (it.zh || '') + (it.checked ? '\n✓' : '') + (it.tr ? '\n譯' : '');
+const idsOf = items => items.map(it => it.id).join(' ');
 
 function syncBase(d) {
   const lessons = {};
   (d.lessons || []).forEach(l => {
     const items = {};
     (l.items || []).forEach(it => { items[it.id] = itemText(it); });
-    lessons[l.id] = { title: l.title, items };
+    lessons[l.id] = { title: l.title, items, order: idsOf(l.items || []), paused: !!l.paused };
   });
   return {
     lessons,
+    order: idsOf(d.lessons || []),   // 課文順序＝新句子的學習順序
     days: JSON.parse(JSON.stringify((d.stats && d.stats.days) || {})),
     settings: JSON.stringify(d.settings || {}),
     goal: d.stats ? d.stats.goal : undefined
   };
+}
+
+// 合併後的順序（課文、句子共用）。merged＝照另一台順序合好的；localNew＝這台新加的；local＝這台原本的順序；baseOrder＝上次同步時的順序
+// - 這台調過順序（上下移）：照這台的，另一台新加的接在後面
+// - 這台沒調：照另一台的；這台新加的（拆開的句子、另成的一課）放回這台原本的位置，不要都擠到最後
+function arrange(merged, localNew, local, baseOrder) {
+  if (baseOrder != null) {
+    const inBase = baseOrder ? baseOrder.split(' ') : [], baseSet = new Set(inBase);
+    const have = new Set(merged.map(x => x.id)), mine = new Set(local.map(x => x.id)), both = id => have.has(id) && mine.has(id);
+    if (local.map(x => x.id).filter(id => baseSet.has(id) && both(id)).join(' ') !== inBase.filter(both).join(' ')) {
+      const pos = new Map(local.map((x, k) => [x.id, k])), at = x => pos.has(x.id) ? pos.get(x.id) : Infinity;
+      return merged.concat(localNew).sort((p, q) => at(p) - at(q));
+    }
+  }
+  const out = merged.slice(), isNew = new Set(localNew);
+  local.forEach((x, k) => {
+    if (!isNew.has(x)) return;
+    let j = k - 1;
+    while (j >= 0 && !out.includes(local[j])) j--;
+    out.splice(j < 0 ? 0 : out.indexOf(local[j]) + 1, 0, x);
+  });
+  return out;
 }
 
 function mergeData(local, remote, base) {
@@ -31,13 +58,22 @@ function mergeData(local, remote, base) {
   const bl = b ? b.lessons : {};
   const mine = new Map(local.lessons.map(l => [l.id, l]));
   const theirs = new Set(remote.lessons.map(l => l.id));
-  const lessons = [];
+  // 整份資料的句子：句子可能從一課移到另一課（同一個 id），合併時找得到另一邊的同一句
+  const allL = new Map(), allR = new Map();
+  local.lessons.forEach(l => l.items.forEach(it => allL.set(it.id, it)));
+  remote.lessons.forEach(l => l.items.forEach(it => allR.set(it.id, it)));
+  const merged = [];
   remote.lessons.forEach(r => {
     const l = mine.get(r.id);
-    if (l) lessons.push(mergeLesson(l, r, bl[r.id]));
-    else if (!(r.id in bl)) lessons.push(r);
+    if (l) merged.push(mergeLesson(l, r, bl[r.id], allL, allR));
+    else if (!(r.id in bl)) merged.push(mergeLesson(Object.assign({}, r, { items: [] }), r, null, allL, allR));   // 另一台新加的課
   });
-  local.lessons.forEach(l => { if (!theirs.has(l.id) && !(l.id in bl)) lessons.push(l); });
+  const localNew = local.lessons.filter(l => !theirs.has(l.id) && !(l.id in bl));
+  localNew.forEach(l => mergeLesson(l, { items: [] }, null, allL, allR));   // 這台新加的課：句子如果是從別課移來的，另一台比較新的練習紀錄也要
+  const lessons = arrange(merged, localNew, local.lessons, b ? b.order : null);
+  // 同一句兩邊各移到不同的課：只留第一個
+  const seen = new Set();
+  lessons.forEach(l => { l.items = l.items.filter(it => !seen.has(it.id) && seen.add(it.id)); });
   local.lessons = lessons;
 
   const ls = local.stats || (local.stats = {}), rs = remote.stats || {};
@@ -56,26 +92,41 @@ function mergeData(local, remote, base) {
   return local;
 }
 
-function mergeLesson(l, r, b) {
+// 同一句兩邊都有：練習紀錄比較新的贏；文字和檢查標記這台沒改過（跟 base 一樣）才用另一台的
+function mergeItem(x, ri, baseText) {
+  const newer = (ri.lastAt || 0) > (x.lastAt || 0);
+  if (newer) PRACTICE_FIELDS.forEach(f => { x[f] = ri[f]; });
+  // 情境題的情境：另一台比較新、或這台還沒有，就用另一台設計的
+  if (ri.scene && (newer || !x.scene)) x.scene = ri.scene;
+  if (ri.vary && (newer || !x.vary)) x.vary = ri.vary;   // 換句話說的新句子也一樣
+  if (baseText !== undefined && itemText(x) === baseText) EDIT_FIELDS.forEach(f => { if (ri[f] === undefined) delete x[f]; else x[f] = ri[f]; });
+}
+// allL、allR：兩邊整份資料的句子（id → 句子），找從別課移過來的句子
+function mergeLesson(l, r, b, allL, allR) {
   const bi = (b && b.items) || {};
   const mine = new Map(l.items.map(it => [it.id, it]));
   const theirs = new Set(r.items.map(it => it.id));
   const items = [];
   r.items.forEach(ri => {
-    const x = mine.get(ri.id);
-    if (!x) { if (!(ri.id in bi)) items.push(ri); return; }
-    const newer = (ri.lastAt || 0) > (x.lastAt || 0);
-    if (newer) PRACTICE_FIELDS.forEach(f => { x[f] = ri[f]; });
-    // 情境題的情境：另一台比較新、或這台還沒有，就用另一台設計的
-    if (ri.scene && (newer || !x.scene)) x.scene = ri.scene;
-    if (ri.vary && (newer || !x.vary)) x.vary = ri.vary;   // 換句話說的新句子也一樣
-    if (bi[ri.id] !== undefined && itemText(x) === bi[ri.id]) { x.en = ri.en; x.zh = ri.zh; }
+    let x = mine.get(ri.id);
+    if (!x) {
+      if (ri.id in bi) return;              // 這台刪掉（或移到別課）了
+      x = allL && allL.get(ri.id);           // 另一台從別課移過來的：沿用這台的物件，練習中的題目不會脫鉤
+      if (!x) { items.push(ri); return; }   // 另一台新加的
+    }
+    mergeItem(x, ri, bi[ri.id]);
     items.push(x);
   });
-  l.items.forEach(x => { if (!theirs.has(x.id) && !(x.id in bi)) items.push(x); });
-  l.items = items;
+  const localNew = l.items.filter(x => !theirs.has(x.id) && !(x.id in bi));
+  // 這台從別課移過來的：另一台那邊的同一句如果練得比較新，紀錄也要
+  localNew.forEach(x => { const ri = allR && allR.get(x.id); if (ri) mergeItem(x, ri, undefined); });
+  l.items = arrange(items, localNew, l.items, b ? b.order : null);
   if (b && l.title === b.title) l.title = r.title;
+  // 暫停：這台沒改過就照另一台的
+  if (b && !!l.paused === !!b.paused) { if (r.paused) l.paused = true; else delete l.paused; }
   if (r.sourceModified || l.sourceModified) l.sourceModified = Math.max(r.sourceModified || 0, l.sourceModified || 0);
+  // 刪掉過的檔案句子（重新匯入時不再加回來）：兩邊的都算
+  if (r.dropped || l.dropped) l.dropped = [...new Set((l.dropped || []).concat(r.dropped || []))].slice(-500);
   return l;
 }
 

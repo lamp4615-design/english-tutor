@@ -192,8 +192,10 @@ async function startDrill(kind, type, btn) {
     const items = list(r.items).filter(x => x.en && x.zh).map(x => newItem(String(x.en).trim(), String(x.zh).trim()));
     if (!items.length) throw new Error('Gemini 沒有出題，請再按一次');
     const rule = String(r.rule || '').trim() || (kind === 'pron' ? PRON_CATS[type] || '' : '');
-    const title = kind === 'pron' ? `🗣️ 發音專練：${type}（${md(dayKey(Date.now()))}）` : `🎯 弱點專練：${type}（${md(dayKey(Date.now()))}）`;
-    db.lessons.push({ id: uid(), title, created: Date.now(), drill: kind === 'pron' ? 'pron:' + type : type, note: rule, items });
+    // 同一種專練放在同一課（課文清單的「🎯 專練」區），不會練一次就多一課
+    const key = kind === 'pron' ? 'pron:' + type : type, same = db.lessons.find(l => l.drill === key);
+    if (same) { same.items.push(...items); same.note = rule; }
+    else db.lessons.push({ id: uid(), title: kind === 'pron' ? `🗣️ 發音專練：${type}` : `🎯 弱點專練：${type}`, created: Date.now(), drill: key, note: rule, items });
     save();
     showTab('practice');
     startSession(items, kind === 'pron' ? 'shadow' : 'speak', rule ? `📌 ${type}：${rule}` : '');
@@ -273,7 +275,7 @@ document.addEventListener('click', e => {
 function letterData() {
   const wk = thisWeek(), a = weekSum(addDays(wk, -7)), b = weekSum(addDays(wk, -14)), st = streakInfo();
   const top = (m, skip = VAGUE) => Object.entries(m).filter(([k]) => !skip.includes(k)).sort((x, y) => y[1] - x[1]).slice(0, 3);
-  const c = levelCounts(allItems('all'));
+  const c = levelCounts(everyItem());
   const t0 = keyTime(addDays(wk, -7)), t1 = keyTime(wk);
   const mine = ((mineLesson() || {}).items || []).filter(it => it.added >= t0 && it.added < t1);
   return {

@@ -649,6 +649,159 @@ function geminiReply(obj) {
   ok(La.lessons.length === 1 && La.lessons[0].items.map(i => i.id).sort().join() === 'x,y', '兩台各自收的我的句子：合成同一課，兩邊的句子都在');
 }
 
+// ---------- 句子編輯器（js/editor.js）＋句子順序、檢查標記的同步 ----------
+{
+  const edJs = fs.readFileSync(path.join(root, 'js/editor.js'), 'utf8');
+  const grab = re => edJs.match(re)[0];
+  const E = { uid: (() => { let n = 0; return () => 'n' + n++; })(), list: a => (Array.isArray(a) ? a : []).filter(Boolean) };
+  vm.createContext(E);
+  vm.runInContext([grab(/const LONG_WORDS[\s\S]*?\nconst looksTitle = .*/),grab(/function itemFlags\([\s\S]*?\n}/), grab(/function findDups\([\s\S]*?\n}/),
+    grab(/const ABBR = .*/), grab(/function splitLocal\([\s\S]*?\n}/), grab(/const joinEn = .*/), grab(/const joinZh = .*/), grab(/const KEEP_META = .*/), grab(/function remake\([\s\S]*?\n}/),
+    fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8').match(/function newItem\([\s\S]*?\n}/)[0],
+    'Object.assign(this, { itemFlags, findDups, splitLocal, joinEn, joinZh, remake, enWords });'].join('\n'), E);
+  const it = (en, zh, x) => Object.assign({ id: en + '|' + zh, en, zh, attempts: 0 }, x);
+  const flags = (en, zh, x, d) => E.itemFlags(it(en, zh, x), d).join('；');
+  ok(flags('I stayed up late last night.', '我昨晚很晚睡。') === '', '正常的句子不標');
+  ok(/太長/.test(flags('I ' + 'really '.repeat(25) + 'like it.', '我很喜歡。')), '超過 25 個字：標太長');
+  ok(/很短/.test(flags('Unit 3', '第三課')) && !flags('Thank you.', '謝謝。'), '兩個字以下、沒有句號：可能是標題；Thank you. 不算');
+  ok(/像是標題/.test(flags('Unit 5 At School', '第五課 在學校')) && !flags('Good morning everyone', '大家早') && !flags('I Love You.', '我愛你。'), '沒有句號、大部分大寫開頭：像是標題');
+  ok(/半句/.test(flags('When I was young,', '我小時候')) && /半句/.test(flags('and then we went home.', '然後我們回家。')), '逗號結尾、小寫開頭：好像只有半句');
+  ok(/英文裡有中文字/.test(flags('Hello 你好.', '你好')) && /中文欄沒有中文/.test(flags('Hello.', 'Hello.')), '中英放反、混在一起');
+  ok(/Gemini 翻的/.test(flags('Hello.', '哈囉。', { tr: true })), '中文是 Gemini 翻的：提醒看一下');
+  ok(flags('Hello.', '哈囉。', { tr: true, checked: true }) === '' && flags('', '哈囉。', { checked: true }) === '缺英文', '按過「沒問題」就不標；缺字一定標');
+  const g1 = { title: 'Unit 1', items: [it('Thank you.', '謝謝。'), it('thank you', '謝了')] }, g2 = { title: 'Unit 2', items: [it('Thank  You!', '感謝')] };
+  const d = E.findDups([g1, g2]);
+  ok(d.get('thank you|謝了') === '這課前面有一樣的句子' && d.get('Thank  You!|感謝') === '「Unit 1」裡已經有這句' && !d.has('Thank you.|謝謝。'), '重複的句子：同一課、跨課都找得到，第一次出現的不標');
+  const sp = E.splitLocal('Hi, Mr. Lee. I am Tom! Nice to meet you.', '李先生你好。我是湯姆！很高興認識你。');
+  ok(sp && sp.length === 3 && sp[0].en === 'Hi, Mr. Lee.' && sp[2].zh === '很高興認識你。', '好幾句黏在一起：照句號拆、Mr. 不拆、中英一句對一句');
+  ok(E.splitLocal('When I was young, I lived in Taipei with my grandparents.', '我小時候跟祖父母住在台北。') === null, '一句長句：拆不開，交給 Gemini');
+  ok(E.splitLocal('A. B.', '甲。') === null, '中英句數對不上：交給 Gemini');
+  ok(E.joinEn('When I was young,', ' I lived here.') === 'When I was young, I lived here.' && E.joinZh('我小時候', '住這裡。') === '我小時候，住這裡。' && E.joinZh('你好。', '再見。') === '你好。再見。', '合併：英文空一格、中文缺標點補逗號');
+  const old = { id: 'o', en: 'x', zh: 'y', box: 4, attempts: 5, correct: 4, from: 'chat', said: '我', scene: { goal: 'g' } };
+  const r = E.remake(old, 'New.', '新。');
+  ok(r.id !== 'o' && r.attempts === 0 && r.box === 0 && r.from === 'chat' && r.said === '我' && !r.scene, '拆開、合併後是新句子：新 id、紀錄重來、來源保留、情境重新設計');
+
+  // 同步：句子順序、檢查標記
+  const m = {};
+  vm.createContext(m);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/sync.js'), 'utf8') + '\nthis.syncBase = syncBase; this.mergeData = mergeData;', m);
+  const mk = (id, x) => Object.assign({ id, en: id.toUpperCase() + '.', zh: '中' + id, box: 0, due: 0, attempts: 0, correct: 0, last: null, lastAnswer: '', lastAt: 0 }, x);
+  const start = { lessons: [{ id: 'L', title: 'U', items: ['a', 'b', 'c', 'd'].map(id => mk(id)) }], settings: {}, stats: { days: {} } };
+  const clone = o => JSON.parse(JSON.stringify(o)), b = m.syncBase(start);
+  const order = d => d.lessons[0].items.map(x => x.id).join('');
+  // 這台把 d 移到最前面；另一台加了 e、練了 b
+  const l1 = clone(start), r1 = clone(start);
+  l1.lessons[0].items.unshift(l1.lessons[0].items.pop());
+  r1.lessons[0].items.push(mk('e'));
+  Object.assign(r1.lessons[0].items[1], { box: 2, attempts: 1, lastAt: 9 });
+  m.mergeData(l1, r1, b);
+  ok(order(l1) === 'dabce' && l1.lessons[0].items.find(x => x.id === 'b').box === 2, '這台調過順序：照這台的，另一台新加的接在後面、練習紀錄照樣合併');
+  // 這台沒動順序、另一台調過：照另一台的
+  const l2 = clone(start), r2 = clone(start);
+  r2.lessons[0].items.reverse();
+  m.mergeData(l2, r2, b);
+  ok(order(l2) === 'dcba', '這台沒調順序：照另一台的');
+  // 舊版 base 沒有順序：照另一台（跟以前一樣）
+  const l3 = clone(start), r3 = clone(start), b3 = clone(b);
+  delete b3.lessons.L.order;
+  l3.lessons[0].items.reverse();
+  m.mergeData(l3, r3, b3);
+  ok(order(l3) === 'abcd', '舊版 base 沒有順序：照雲端的');
+  // 檢查標記：另一台按了「沒問題」、這台沒動 → 同步過來；這台改了中文 → 用這台的
+  const l4 = clone(start), r4 = clone(start);
+  l4.lessons[0].items[0].tr = true; r4.lessons[0].items[0].tr = true;
+  const b4 = m.syncBase(clone(l4));
+  delete r4.lessons[0].items[0].tr; r4.lessons[0].items[0].checked = true;
+  l4.lessons[0].items[1].zh = '這台改的'; r4.lessons[0].items[1].checked = true;
+  m.mergeData(l4, r4, b4);
+  const [x0, x1] = l4.lessons[0].items;
+  ok(x0.checked === true && !('tr' in x0), '另一台按了「沒問題」：同步過來，「Gemini 翻的」也拿掉');
+  ok(x1.zh === '這台改的' && !x1.checked, '這台改過的句子：用這台的文字和標記');
+  ok(m.syncBase({ lessons: [{ id: 'L', items: [mk('a')] }] }).lessons.L.items.a === 'A.\n中a', '沒有標記的句子：base 的字串跟舊版一樣');
+  // 這台拆開一句（新的 id 放在中間）：同步後還在原本的位置，不會跑到最後
+  const l5 = clone(start), r5 = clone(start);
+  l5.lessons[0].items.splice(1, 1, mk('b1'), mk('b2'));
+  r5.lessons[0].items.push(mk('e'));
+  m.mergeData(l5, r5, b);
+  ok(order(l5) === 'ab1b2cde', '這台拆開的句子：同步後留在原本的位置（另一台新加的在最後）：' + order(l5));
+
+  // 課文：順序、暫停、句子在課文之間移動
+  const L = (id, ids, x) => Object.assign({ id, title: id, items: ids.map(i => mk(i)) }, x);
+  const s6 = { lessons: [L('A', ['a1', 'a2']), L('B', ['b1']), L('C', ['c1'])], settings: {}, stats: { days: {} } }, b6 = m.syncBase(s6);
+  const lo = d => d.lessons.map(l => l.id).join('');
+  const l6 = clone(s6), r6 = clone(s6);
+  l6.lessons.unshift(l6.lessons.pop());   // 這台：C 移到最前面（先學）
+  r6.lessons.push(L('D', ['d1']));        // 另一台：加了 D
+  m.mergeData(l6, r6, b6);
+  ok(lo(l6) === 'CABD', '這台調了課文順序：照這台的，另一台新加的課接在後面：' + lo(l6));
+  const l7 = clone(s6), r7 = clone(s6);
+  r7.lessons.reverse();
+  l7.lessons.splice(1, 0, L('N', ['n1']));   // 這台：在 A 後面另成一課 N
+  m.mergeData(l7, r7, b6);
+  ok(lo(l7) === 'CBAN', '另一台調了順序：照另一台的；這台另成的一課跟在原本的前一課後面：' + lo(l7));
+  const l8 = clone(s6), r8 = clone(s6);
+  r8.lessons[1].paused = true;      // 另一台暫停 B
+  l8.lessons[2].paused = true;      // 這台暫停 C
+  const b8l = clone(s6); b8l.lessons[0].paused = true; const b8 = m.syncBase(b8l), l8b = clone(b8l), r8b = clone(b8l);
+  delete r8b.lessons[0].paused;     // 另一台把 A 改回繼續
+  m.mergeData(l8, r8, b6);
+  m.mergeData(l8b, r8b, b8);
+  ok(l8.lessons[1].paused === true && l8.lessons[2].paused === true && !l8.lessons[0].paused, '暫停：兩邊各自暫停的課都暫停');
+  ok(!l8b.lessons[0].paused, '另一台改回繼續、這台沒動：繼續');
+  // 句子移到別課：另一台把 a2 移到 B，這台同時練了 a2 → 移過去、紀錄是這台的、只出現一次
+  const l9 = clone(s6), r9 = clone(s6);
+  r9.lessons[1].items.push(r9.lessons[0].items.pop());
+  Object.assign(l9.lessons[0].items[1], { box: 3, attempts: 2, lastAt: 50 });
+  const keep9 = l9.lessons[0].items[1];
+  m.mergeData(l9, r9, b6);
+  const where = (d, id) => d.lessons.filter(l => l.items.some(x => x.id === id)).map(l => l.id).join();
+  ok(where(l9, 'a2') === 'B' && l9.lessons[1].items[1] === keep9 && keep9.box === 3, '另一台移到別課：跟著移、沿用這台的物件和比較新的紀錄');
+  // 這台把 b1 移到 A、另一台練了 b1 → 留在 A、紀錄用另一台比較新的
+  const l10 = clone(s6), r10 = clone(s6);
+  l10.lessons[0].items.push(l10.lessons[1].items.pop());
+  Object.assign(r10.lessons[1].items[0], { box: 2, attempts: 1, lastAt: 70 });
+  m.mergeData(l10, r10, b6);
+  ok(where(l10, 'b1') === 'A' && l10.lessons[0].items[2].box === 2, '這台移到別課：留在新的課、另一台比較新的紀錄也合進來');
+  // 這台把 c1 移到新的一課 N、另一台練了 c1
+  const l11 = clone(s6), r11 = clone(s6);
+  l11.lessons.push(L('N', [])); l11.lessons[3].items.push(l11.lessons[2].items.pop());
+  Object.assign(r11.lessons[2].items[0], { box: 4, attempts: 3, lastAt: 80 });
+  m.mergeData(l11, r11, b6);
+  ok(where(l11, 'c1') === 'N' && l11.lessons.find(l => l.id === 'N').items[0].box === 4, '移到另成的一課：另一台的紀錄也合進來');
+  // 兩邊把同一句移到不同的課：只留一個
+  const l12 = clone(s6), r12 = clone(s6);
+  l12.lessons[1].items.push(l12.lessons[0].items.pop());
+  r12.lessons[2].items.push(r12.lessons[0].items.pop());
+  m.mergeData(l12, r12, b6);
+  ok(where(l12, 'a2').split(',').length === 1, '兩邊把同一句移到不同的課：只出現一次');
+  ok(b6.order === 'A B C' && b6.lessons.A.paused === false, 'base 記下課文順序和暫停');
+  const l13 = clone(s6), r13 = clone(s6);
+  l13.lessons[0].dropped = ['x']; r13.lessons[0].dropped = ['y'];
+  m.mergeData(l13, r13, b6);
+  ok(l13.lessons[0].dropped.sort().join() === 'x,y', '刪掉過的檔案句子：兩台的都記著');
+
+  // 重新匯入：只列出變的地方
+  const lsJs = fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8');
+  vm.runInContext(lsJs.match(/function importDiff\([\s\S]*?\n}/)[0] + '\nthis.importDiff = importDiff;', E);
+  const f = (en, x) => Object.assign({ id: 'f' + en, en, zh: '中' }, x);
+  const lessons = [
+    { id: 'U', sourceId: 'F', dropped: ['deleted one'], items: [
+      f('Hello there.', { src: 'Hello there.' }),
+      f('I am Tom!', { src: 'I am Tom.' }),                 // 自己改過英文
+      f('Old line.', { src: 'Old line.' }),                 // 檔案裡拿掉了
+      f('My own line.', { own: true }),                     // 自己加的
+      f('Legacy line.'),                                    // 舊版匯入、沒有 src
+      f('Gone legacy.')                                     // 舊版匯入、檔案裡拿掉了
+    ] },
+    { id: 'V', items: [f('Moved here.', { src: 'Moved here.' })] }   // 移到別課的
+  ];
+  const fresh = ['Hello there.', 'I am Tom.', 'Legacy line.', 'Moved here.', 'Deleted one.', 'Brand new.', 'Brand new.'].map(en => ({ en, zh: '中' }));
+  const d2 = E.importDiff(fresh, lessons, 'F');
+  ok(d2.add.map(x => x.en).join('|') === 'Brand new.', '只有真的新的句子要加（重複的算一次）：' + d2.add.map(x => x.en).join('|'));
+  ok(d2.same === 4 && d2.dropped === 1, '沒變的（含改過字、移到別課的）4 句不動、之前刪掉的 1 句不加回來');
+  ok(d2.gone.map(g => g.id).join() === 'fOld line.,fGone legacy.', '檔案裡沒有了：列出來；自己加的不算：' + d2.gone.map(g => g.id).join());
+}
+
 // ---------- 長課文分段整理（js/lessons.js） ----------
 (async () => {
   const src = fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8');

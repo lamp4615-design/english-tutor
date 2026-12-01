@@ -143,6 +143,7 @@ async function syncFromServer(quick) {
     if (!session && !car && !chat) refreshTab();
   } else hasKey = d.hasKey;
   loaded = true;
+  if (tidyLessons()) dirty = true;   // 舊版留下的一次一課的專練，合成一種一課
   cacheData();
   if (dirty) save();
   else if (!session) renderToday();   // 讀到雲端後才能寫教練信

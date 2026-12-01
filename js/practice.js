@@ -1,8 +1,16 @@
 // 練習流程：選題、作答、批改結果、練習結果
 // ---------- 練習設定 ----------
+// ⏸ 暫停的課不排進每天的練習、「全部課文」也不含；在下拉選單特別選它還是可以練
+const activeLessons = () => db.lessons.filter(l => !l.paused);
 function allItems(lessonId) {
-  const ls = lessonId === 'all' ? db.lessons : db.lessons.filter(l => l.id === lessonId);
+  const ls = lessonId === 'all' ? activeLessons() : db.lessons.filter(l => l.id === lessonId);
   return ls.flatMap(l => l.items).filter(it => it.en && it.zh);
+}
+// 每一句（含暫停的課）：查有沒有收過、算熟練度用
+const everyItem = () => db.lessons.flatMap(l => l.items).filter(it => it.en && it.zh);
+// 課文分三區：📝 我的句子、課文（照學習順序，上面的先學）、專練
+function lessonGroups() {
+  return { mine: db.lessons.filter(l => l.id === MINE_ID), main: db.lessons.filter(l => l.id !== MINE_ID && !l.drill), drills: db.lessons.filter(l => l.drill) };
 }
 function pick(mode, lessonId) {
   const items = allItems(lessonId), now = Date.now();
@@ -19,9 +27,10 @@ function renderSetup() {
   $('#noLesson').classList.toggle('hidden', has);
   $('#setupForm').classList.toggle('hidden', !has);
   if (!has) return;
-  const sel = $('#selLesson'), prev = sel.value;
-  sel.innerHTML = (db.lessons.length > 1 ? '<option value="all">全部課文</option>' : '') +
-    db.lessons.map(l => `<option value="${l.id}">${esc(l.title)}</option>`).join('');
+  const sel = $('#selLesson'), prev = sel.value, g = lessonGroups();
+  const opt = l => `<option value="${l.id}">${l.paused ? '⏸ ' : ''}${esc(l.title)}</option>`;
+  sel.innerHTML = (db.lessons.length > 1 ? `<option value="all">全部課文${db.lessons.some(l => l.paused) ? '（暫停的除外）' : ''}</option>` : '') +
+    g.mine.concat(g.main).map(opt).join('') + (g.drills.length ? `<optgroup label="🎯 專練">${g.drills.map(opt).join('')}</optgroup>` : '');
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
   // 題型下拉選單：打開 App 時換成上次用的（之後在這次打開期間就照你手動選的）
   const ty = db.settings.selType;
@@ -187,7 +196,11 @@ $('#answer').addEventListener('keydown', e => {
   }
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && session && session.answered && document.activeElement !== $('#answer')) { e.preventDefault(); next(); }
+  const a = document.activeElement;
+  if (e.key !== 'Enter' || !session || !session.answered || a === $('#answer')) return;
+  // 在修改句子的框裡按 Enter：存起來，不是跳下一題
+  if (a && a.closest && a.closest('.fix-box')) { if (a.matches('[data-fixf]') && !e.isComposing) { e.preventDefault(); fixAction($('#result [data-fix-save]')); } return; }
+  e.preventDefault(); next();
 });
 
 async function submit() {
@@ -311,8 +324,47 @@ function renderResult(it, ans, r, usedHint, again) {
     ${natural.length ? `<div class="line"><b>更自然的說法</b>${natural.map(s => `<div>${esc(s)} ${sayBtns(s)}${keepBtn(s)}</div>`).join('')}</div>` : ''}
     ${r.note ? `<div class="line muted">💡 ${esc(r.note)}</div>` : ''}
     ${renderPron(r.pronunciation, t)}
-    ${list(r.practice).length ? `<div class="sec"><h3>📝 練習建議</h3><ol>${list(r.practice).map(s => `<li>${esc(s)}</li>`).join('')}</ol></div>` : ''}`;
+    ${list(r.practice).length ? `<div class="sec"><h3>📝 練習建議</h3><ol>${list(r.practice).map(s => `<li>${esc(s)}</li>`).join('')}</ol></div>` : ''}
+    <div class="fix-line"><button class="linkbtn" data-fix>✏️ 課文這句的中文或英文有問題？直接改</button></div>
+    <div class="fix-box hidden"></div>`;
   $('#result').classList.remove('hidden');
+}
+
+// ---------- 練習中直接修課文的句子 ----------
+// 練到一半才發現中文翻得怪、英文是半句：在結果這裡改，不用跑去課文裡找；改好下次就用新的
+function fixBox(it) {
+  const l = db.lessons.find(x => x.items.includes(it));
+  return `<div class="muted">「${esc(l ? l.title : '')}」的這句：</div>
+    <textarea class="ed e-zh boxed" data-fixf="zh" rows="${rowsFor(it.zh, 18)}">${esc(it.zh)}</textarea>
+    <textarea class="ed e-en boxed" data-fixf="en" rows="${rowsFor(it.en, 34)}" spellcheck="false">${esc(it.en)}</textarea>
+    <div class="actions"><button class="btn small primary" data-fix-save>存</button><button class="btn small" data-fix-cancel>取消</button>
+      <span class="grow"></span><button class="btn small" data-fix-drop>🗑 這句不要練了</button></div>`;
+}
+function fixAction(b) {
+  const it = current(), box = $('#result .fix-box');
+  if (b.hasAttribute('data-fix')) { box.innerHTML = fixBox(it); box.classList.remove('hidden'); b.parentNode.classList.add('hidden'); fitAll(box); box.querySelector('textarea').focus(); return; }
+  if (b.hasAttribute('data-fix-cancel')) { box.classList.add('hidden'); $('#result .fix-line').classList.remove('hidden'); return; }
+  const l = db.lessons.find(x => x.items.includes(it));
+  if (b.hasAttribute('data-fix-drop')) {
+    if (!l || !confirm(`把「${it.en}」從「${l.title}」拿掉，不再練？`)) return;
+    forget(l.id, [it]);
+    l.items = l.items.filter(x => x !== it);
+    session.queue = session.queue.filter((x, k) => k <= session.i || x !== it);   // 這次後面如果還有這句，也跳過
+    save();
+    box.innerHTML = `<div class="good">✓ 已從「${esc(l.title)}」拿掉，之後不會再練這句</div>`;
+    $('#nextBtn').textContent = session.i + 1 < session.queue.length ? '下一題 →' : '看結果';
+    return;
+  }
+  const en = box.querySelector('[data-fixf="en"]').value.trim(), zh = box.querySelector('[data-fixf="zh"]').value.trim();
+  if (!en || !zh) { toast('中文、英文都要填'); return; }
+  if (en !== it.en) { delete it.scene; delete it.vary; }   // 英文改了，情境、換句話說重新設計
+  it.en = en; it.zh = zh;
+  delete it.tr; it.checked = true;   // 自己看過、改過了，課文裡不用再標要檢查
+  // 這次練習的總結也用改好的句子（換句話說的題目是另一句，不用改）
+  const last = session.results[session.results.length - 1];
+  if (last && last.item === it && last.mode !== 'vary') { last.en = en; last.zh = zh; }
+  save();
+  box.innerHTML = `<div class="good">✓ 改好了：${esc(zh)}／${esc(en)}，之後練習用新的句子</div>`;
 }
 
 // 以前唸錯過的字這次唸對了；連續唸對到 PW_DONE 次的，從常錯清單畢業
@@ -347,11 +399,13 @@ function renderPron(p, it) {
 }
 function clampScore(n) { return Math.max(1, Math.min(5, Math.round(Number(n) || 3))); }
 // 「更自然的說法」想學起來：收進「📝 我的句子」（中文、情境跟這一題一樣），之後每天練
-const keepBtn = en => allItems('all').some(it => normEn(it.en) === normEn(en)) ? ' <span class="saved-tag">✓ 已收</span>'
+const keepBtn = en => everyItem().some(it => normEn(it.en) === normEn(en)) ? ' <span class="saved-tag">✓ 已收</span>'
   : ` <button class="btn small keep" data-keep="${esc(en)}" title="收進「我的句子」，之後每天練">＋ 收進我的句子</button>`;
 $('#result').addEventListener('click', e => {
   const b = e.target.closest('[data-say]');
   if (b) { playVoice(b, b.dataset.say, !!b.dataset.slow); return; }
+  const f = e.target.closest('[data-fix], [data-fix-save], [data-fix-cancel], [data-fix-drop]');
+  if (f && session) { fixAction(f); return; }
   const k = e.target.closest('[data-keep]');
   if (!k || !session) return;
   const it = current(), vary = session.mode === 'vary';
@@ -408,7 +462,7 @@ function showSummary() {
   $('#summary').classList.remove('hidden');
   const missedItems = missed.map(x => x.item);
   const { type, intro } = session;
-  if (missed.length) $('#retryBtn').onclick = () => startSession(missedItems, type, intro);
+  if (missed.length) $('#retryBtn').onclick = () => { const q = missedItems.filter(it => findItem(it.id)); if (q.length) startSession(q, type, intro); else endSession(); };   // 練習中拿掉的句子不再練
   $('#homeBtn').onclick = endSession;
 }
 function endSession() {

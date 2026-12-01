@@ -71,7 +71,7 @@ function keepWant(i) {
   const w = want.r, o = w.opts[i];
   const added = addMine(o.en, o.zh || w.goal, { from: 'want', said: w.said, note: o.note, scene: w.goal ? { scene: w.scene, who: w.who, cue: w.cue, goal: w.goal, n: 0 } : undefined });
   want.had[i] = !added;
-  want.saved[i] = added || allItems('all').find(it => normEn(it.en) === normEn(o.en)) || null;
+  want.saved[i] = added || everyItem().find(it => normEn(it.en) === normEn(o.en)) || null;
 }
 function renderWant() {
   const w = want && want.r;

@@ -30,7 +30,7 @@ const CHAT_TURN_PROMPT = `你在和台灣的成人學生做英文情境對話練
 
 $('#chatBtn').onclick = async () => {
   const id = $('#selLesson').value;
-  const pool = db.lessons.filter(l => l.items.length && (id === 'all' || l.id === id));
+  const pool = (id === 'all' ? activeLessons() : db.lessons.filter(l => l.id === id)).filter(l => l.items.length);
   if (!pool.length) { toast('請先到「課文」加一篇課文'); return; }
   const lesson = pool[Math.floor(Math.random() * pool.length)];
   unlockVoice();

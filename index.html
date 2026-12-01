@@ -37,7 +37,7 @@ main{padding:20px 0 60px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
 h2{font-size:17px;margin:0 0 12px}
 label{display:block;font-size:14px;color:var(--muted);margin:10px 0 4px}
-input[type=text],input[type=password],select,textarea{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+input[type=text],input[type=password],input[type=search],select,textarea{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 textarea{resize:vertical}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .row > *{flex:1;min-width:140px}
@@ -75,7 +75,7 @@ details summary{cursor:pointer;list-style:none}
 details summary::-webkit-details-marker{display:none}
 .lesson-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .lesson-head .lbar{flex-basis:100%}
-.lesson-head .t{flex:1;font-weight:600}
+.lesson-head .t{flex:1 0 100%;font-weight:600}
 .stat{display:flex;gap:16px;flex-wrap:wrap;margin:6px 0 14px}
 .stat div{background:var(--bg);border-radius:10px;padding:8px 14px}
 .stat strong{display:block;font-size:22px}
@@ -206,6 +206,55 @@ h3.sub{font-size:15px;margin:14px 0 2px}
 .want-opt{border-top:1px solid var(--line);padding:10px 0}
 .want-opt .w{font-size:17px}
 .keep{font-size:13px;padding:2px 8px;margin-left:4px}
+/* 句子編輯器（js/editor.js）：中文、英文上下排，看起來像文字、點了才像輸入框 */
+.ed-tools{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:12px 0 4px}
+.ed-tools .grow,.batch .grow,.it-more .grow{flex:1}
+.chip-f{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--bg);color:var(--muted);border-radius:999px;padding:2px 10px;cursor:pointer}
+.chip-f.on{background:var(--soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.batch{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--soft);border-radius:10px;padding:6px 10px;margin:6px 0;font-size:14px;position:sticky;top:60px;z-index:2}
+.batch label{display:flex;align-items:center;gap:4px;margin:0;color:var(--text);font-size:14px}
+.it{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 4px;border-top:1px solid var(--line);padding:6px 0}
+.it .sel{grid-column:1;margin:10px 4px 0 2px;width:18px;height:18px}
+.it-main{grid-column:2;min-width:0}
+.it-side{grid-column:3;display:flex;flex-direction:column;align-items:center}
+.it-side .speak{padding:4px 6px}
+.it-more{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;padding:4px 0 2px 6px}
+.it.off .it-main{opacity:.45}
+.it.flagged{box-shadow:inset 3px 0 0 var(--mid)}
+textarea.ed{display:block;width:100%;font:inherit;color:var(--text);background:transparent;border:1px solid transparent;border-radius:8px;padding:2px 6px;resize:none;field-sizing:content;min-height:0;overflow:hidden;line-height:1.5}
+textarea.ed:hover{border-color:var(--line)}
+textarea.ed:focus{border-color:var(--accent);background:var(--bg);outline:none}
+textarea.ed.e-zh{font-size:15px}
+textarea.ed.e-en{font-size:16px;font-weight:500}
+textarea.ed::placeholder{color:var(--muted);font-weight:400}
+.it-meta{display:flex;gap:4px 8px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);padding:2px 6px 0}
+.it-meta .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:1px}
+.flag{color:var(--mid);background:var(--mid-bg);border-radius:6px;padding:0 6px;font-size:13px}
+.linkbtn{font:inherit;font-size:13px;background:none;border:none;color:var(--accent);padding:0 2px;cursor:pointer}
+.lesson-acts{border-top:1px solid var(--line);padding-top:10px}
+.draft{border-color:var(--accent)}
+#draftGone{margin-top:8px}
+.paste-head h2{display:inline;margin:0}
+.paste-head::after{content:' ▾';color:var(--muted)}
+#pasteCard[open] .paste-head{margin-bottom:8px}
+#pasteCard[open] .paste-head::after{content:' ▴'}
+.fix-line{margin-top:12px;text-align:right}
+.fix-box{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg)}
+textarea.ed.boxed{border-color:var(--line);background:var(--card);margin:4px 0}
+#lessonSearch{margin-bottom:4px}
+label.gone{display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--line);padding:8px 0;margin:0;color:var(--text);font-size:15px}
+label.gone input{margin-top:5px;width:18px;height:18px;flex:none}
+label.gone .e{display:block}
+.sec-h{font-size:15px;margin:22px 4px 8px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.drills > summary{cursor:pointer}
+.drills > summary::after{content:'▾';color:var(--muted)}
+.drills[open] > summary::after{content:'▴'}
+.lesson-head .no{display:inline-block;min-width:1.6em;height:1.6em;line-height:1.6em;text-align:center;border-radius:50%;background:var(--soft);color:var(--accent);font-size:13px;margin-right:6px}
+.card.paused{opacity:.75}
+.pause-note{margin:8px 0 0}
+select.small-sel{width:auto;font-size:14px;padding:4px 8px;border-radius:10px}
+nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--bad);margin-left:3px;vertical-align:top}
+.draft-go{position:sticky;bottom:0;background:var(--card);padding:10px 0 4px;margin-top:4px;border-top:1px solid var(--line);z-index:2}
 .car-en{font-size:19px;color:var(--accent);min-height:1.6em;margin-bottom:14px}
 .car-ctl{display:flex;gap:12px;margin-bottom:6px}
 .car-ctl .btn{flex:1;font-size:28px;padding:14px 0}
@@ -422,6 +471,18 @@ h3.sub{font-size:15px;margin:14px 0 2px}
 
 <!-- 課文 -->
 <section id="tab-lessons" class="hidden">
+  <div class="card draft hidden" id="draftCard">
+    <h2>📋 整理好了，先看一下再收</h2>
+    <p id="draftInfo" class="muted"></p>
+    <div class="row">
+      <div id="draftTitleBox"><label>標題</label><input type="text" id="draftTitle"></div>
+      <div><label>收到哪裡</label><select id="draftTarget"></select></div>
+    </div>
+    <div id="draftPerRow" class="hidden"><label>句子很多，要分成幾課嗎？</label><select id="draftPer"></select></div>
+    <div class="ed-block" data-list="draft"></div>
+    <div id="draftGone" class="hidden"></div>
+    <div class="actions draft-go"><button class="btn primary" id="draftSave"></button><span class="grow"></span><button class="btn" id="draftCancel">不要了</button></div>
+  </div>
   <div class="card">
     <h2>從雲端硬碟匯入</h2>
     <label>課文資料夾網址（一行一個）</label>
@@ -430,14 +491,18 @@ h3.sub{font-size:15px;margin:14px 0 2px}
     <p class="muted">打開這一頁時會自動讀取。要加資料夾的話，在雲端硬碟打開那個資料夾，複製網址貼成新的一行。支援 Google 文件和 Word 檔。</p>
     <div id="driveList"></div>
   </div>
-  <div class="card">
-    <h2>手動貼上課文</h2>
+  <details class="card" id="pasteCard">
+    <summary class="paste-head"><h2>✍️ 手動貼上課文</h2></summary>
     <label>標題</label>
     <input type="text" id="newTitle" placeholder="例如：Unit 3 At the Restaurant">
     <label>雙語內容（直接貼上，格式不拘）</label>
     <textarea id="newText" rows="8" placeholder="把課文貼在這裡，中英對照、段落交錯都可以"></textarea>
     <div class="actions"><button class="btn primary" id="addBtn">用 Gemini 整理成練習句</button></div>
-    <p class="muted">Gemini 會抽出英文句子並配上中文；沒有中文的句子會幫你翻譯。整理完可以在下方修改或刪除。</p>
+    <p class="muted">Gemini 會抽出英文句子並配上中文；沒有中文的句子會幫你翻譯。整理好先給你看過、改過，再收進課文。</p>
+  </details>
+  <div id="lessonSearchBox" class="hidden">
+    <input type="search" id="lessonSearch" placeholder="🔍 找句子（打中文或英文都可以）" autocomplete="off">
+    <div id="lessonSearchInfo" class="muted"></div>
   </div>
   <div id="lessonList"></div>
 </section>
@@ -544,6 +609,7 @@ h3.sub{font-size:15px;margin:14px 0 2px}
 <script src="js/chat.js"></script>
 <script src="js/want.js"></script>
 <script src="js/car.js"></script>
+<script src="js/editor.js"></script>
 <script src="js/lessons.js"></script>
 <script src="js/settings.js"></script>
 </body>

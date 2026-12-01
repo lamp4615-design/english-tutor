@@ -150,10 +150,10 @@ const EXTRACT_PROMPT = `你會收到一篇雙語（英文＋中文）課程內�
 - 以完整句子為單位；超過 25 個字的長句可依子句切開。
 - 標題、頁碼、說明文字可略過；有意義的片語可保留。
 - 英文保持原文，不要改寫。
-- 有對應中文就用課文的中文；沒有的話請翻成自然的繁體中文。
+- 有對應中文就用課文的中文，tr 給 false；課文裡沒有這句的中文，請翻成自然的繁體中文，tr 給 true（學生會再檢查你翻的）。
 - 依課文順序。
 - 長課文會分段送來：內容如果標成【前文】【要整理的內容】【後文】，只從【要整理的內容】抽句子；前文、後文只用來找對應的中文翻譯。
-只輸出 JSON 陣列：[{"en":"...","zh":"..."}]`;
+只輸出 JSON 陣列：[{"en":"...","zh":"...","tr":false}]`;
 
 const GRADE_RULES = `- 標準是「意思正確，而且英文文法正確、自然」，不要求跟課文原句一模一樣。學生的說法若也正確自然，verdict 給 correct，並在 note 說明跟原句的差別。
 - 忽略大小寫和句尾標點。
@@ -282,7 +282,7 @@ function showTab(name) {
   ['practice', 'progress', 'lessons', 'settings'].forEach(t => $('#tab-' + t).classList.toggle('hidden', t !== name));
   if (name === 'practice') renderSetup();
   if (name === 'progress') renderProgress();
-  if (name === 'lessons') { renderLessons(); if (loaded && !driveGroups && folderList().length) loadFolders(); }
+  if (name === 'lessons') { renderDraft(); renderLessons(); if (loaded && !driveGroups && folderList().length) loadFolders(); }
   if (name === 'settings') renderSettings();
 }
 // 背景同步完重畫目前的分頁。使用者正在填東西時不重畫，免得打到一半的字被清掉：

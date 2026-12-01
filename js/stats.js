@@ -170,7 +170,7 @@ function renderToday() {
   if (p.overflow.length) msgs.push(`待複習有 ${p.due.length} 句，今天先練 ${g} 句，其他的會平均排到接下來幾天，不用一次補完。`);
   $('#welcome').innerHTML = msgs.map(esc).join('<br>');
   $('#welcome').classList.toggle('hidden', !msgs.length);
-  const c = levelCounts(allItems('all'));
+  const c = levelCounts(everyItem());
   $('#levels').innerHTML = LEVELS.map(([icon, name], i) => `<span>${icon} ${name} ${c[i]}</span>`).join('');
   renderCalendar(st);
   renderLetter();
