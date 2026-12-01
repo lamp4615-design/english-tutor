@@ -800,6 +800,14 @@ function geminiReply(obj) {
   ok(d2.add.map(x => x.en).join('|') === 'Brand new.', '只有真的新的句子要加（重複的算一次）：' + d2.add.map(x => x.en).join('|'));
   ok(d2.same === 4 && d2.dropped === 1, '沒變的（含改過字、移到別課的）4 句不動、之前刪掉的 1 句不加回來');
   ok(d2.gone.map(g => g.id).join() === 'fOld line.,fGone legacy.', '檔案裡沒有了：列出來；自己加的不算：' + d2.gone.map(g => g.id).join());
+
+  // 🏷️ 挑主題練：重複的只留一句（練最多次的那句），順序照第一次出現
+  const tpJs = fs.readFileSync(path.join(root, 'js/topic.js'), 'utf8');
+  vm.runInContext([tpJs.match(/const dupKey = .*/)[0], tpJs.match(/function groupDups\([\s\S]*?\n}/)[0], 'this.groupDups = groupDups;'].join('\n'), E);
+  const w = (id, en, attempts = 0) => ({ id, en, zh: '中', attempts });
+  const gs = E.groupDups([w('a', 'Swing the bat.'), w('b', 'bat'), w('c', 'swing the bat', 3), w('d', 'The bat'), w('e', 'Run to first base!'), w('f', 'A bat', 1)]);
+  ok(gs.length === 3 && gs.map(g => g.it.id).join() === 'c,f,e', '重複的合併：大小寫、標點、a/an/the 不算，留練最多次的：' + gs.map(g => g.it.id).join());
+  ok(gs[0].dups.map(x => x.id).join() === 'a' && gs[1].dups.map(x => x.id).sort().join() === 'b,d', '記下合併掉的是哪幾句（可以從課文刪掉）');
 }
 
 // ---------- 長課文分段整理（js/lessons.js） ----------

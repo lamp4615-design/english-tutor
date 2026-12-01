@@ -3,6 +3,7 @@
 // ⏸ 暫停的課不排進每天的練習、「全部課文」也不含；在下拉選單特別選它還是可以練
 const activeLessons = () => db.lessons.filter(l => !l.paused);
 function allItems(lessonId) {
+  if (lessonId === 'topic') return topicItems();   // 🏷️ 挑主題練（js/topic.js）
   const ls = lessonId === 'all' ? activeLessons() : db.lessons.filter(l => l.id === lessonId);
   return ls.flatMap(l => l.items).filter(it => it.en && it.zh);
 }
@@ -29,11 +30,14 @@ function renderSetup() {
   if (!has) return;
   const sel = $('#selLesson'), prev = sel.value, g = lessonGroups();
   const opt = l => `<option value="${l.id}">${l.paused ? '⏸ ' : ''}${esc(l.title)}</option>`;
+  const tn = topicItems().length;
   sel.innerHTML = (db.lessons.length > 1 ? `<option value="all">全部課文${db.lessons.some(l => l.paused) ? '（暫停的除外）' : ''}</option>` : '') +
+    (tn ? `<option value="topic">🏷️ 主題：${esc(topicStore.cur.name)}（${tn} 句）</option>` : '') +
     g.mine.concat(g.main).map(opt).join('') + (g.drills.length ? `<optgroup label="🎯 專練">${g.drills.map(opt).join('')}</optgroup>` : '');
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
   // 題型下拉選單：打開 App 時換成上次用的（之後在這次打開期間就照你手動選的）
   const ty = db.settings.selType;
+  renderTopic();
   if (!typeRestored && ty && [...$('#selType').options].some(o => o.value === ty)) { $('#selType').value = ty; typeRestored = true; }
   updateCounts();
 }
@@ -53,7 +57,7 @@ $('#startBtn').onclick = () => {
   const n = +$('#selCount').value;
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題，太棒了！' : '目前沒有要複習的題目，可以改選「全部依序」'); return; }
-  startSession(q, $('#selType').value);
+  startSession(q, $('#selType').value, $('#selLesson').value === 'topic' ? `🏷️ ${topicStore.cur.name}` : '');
   db.settings.selType = $('#selType').value;   // 記住上次選的題型
   save();
 };

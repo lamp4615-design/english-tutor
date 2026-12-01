@@ -234,6 +234,19 @@ textarea.ed::placeholder{color:var(--muted);font-weight:400}
 .lesson-acts{border-top:1px solid var(--line);padding-top:10px}
 .draft{border-color:var(--accent)}
 #draftGone{margin-top:8px}
+/* 🏷️ 挑主題練（js/topic.js） */
+#topicArea{margin-bottom:6px}
+.topic-ask{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.topic-ask input{flex:1;min-width:10em}
+.topic-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.topic-chips:empty{display:none}
+.topic-now{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--soft);border-radius:10px;padding:8px 12px;margin-top:10px;font-size:15px}
+.topic-now .grow{flex:1}
+.topic-box{margin-top:10px;border:1px solid var(--accent);border-radius:12px;padding:4px 12px 0}
+.topic-box .batch{top:60px}
+label.tp .grow{flex:1;min-width:0}
+label.tp.off .grow{opacity:.45}
+label.tp .flag{display:inline-block;margin-top:2px}
 .paste-head h2{display:inline;margin:0}
 .paste-head::after{content:' ▾';color:var(--muted)}
 #pasteCard[open] .paste-head{margin-bottom:8px}
@@ -325,6 +338,18 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
     <h2>自選練習</h2>
     <div id="noLesson" class="muted hidden">還沒有課文。請先到「課文」貼上一篇雙語內容。</div>
     <div id="setupForm">
+      <div id="topicArea">
+        <label>想練哪個主題？（例如：樂樂棒球）</label>
+        <div class="topic-ask">
+          <button class="btn mic primary" id="topicMic">🎤 說想練的主題</button>
+          <button class="btn small" id="topicType">⌨️ 打字</button>
+          <input type="text" id="topicText" class="hidden" placeholder="例如：樂樂棒球" autocomplete="off">
+          <button class="btn small hidden" id="topicSend">找句子</button>
+        </div>
+        <div id="topicChips" class="topic-chips"></div>
+        <div id="topicNow" class="topic-now hidden"></div>
+        <div id="topicBox" class="topic-box hidden"></div>
+      </div>
       <div class="row">
         <div><label>課文</label><select id="selLesson"></select></div>
         <div><label>模式</label><select id="selMode">
@@ -608,6 +633,7 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
 <script src="js/progress.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/want.js"></script>
+<script src="js/topic.js"></script>
 <script src="js/car.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/lessons.js"></script>
