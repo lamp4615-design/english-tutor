@@ -96,6 +96,7 @@ function mergeData(local, remote, base) {
 function mergeItem(x, ri, baseText) {
   const newer = (ri.lastAt || 0) > (x.lastAt || 0);
   if (newer) PRACTICE_FIELDS.forEach(f => { x[f] = ri[f]; });
+  if ((ri.heardAt || 0) > (x.heardAt || 0)) x.heardAt = ri.heardAt;   // 開車聽到哪裡：取兩台比較新的
   // 情境題的情境：另一台比較新、或這台還沒有，就用另一台設計的
   if (ri.scene && (newer || !x.scene)) x.scene = ri.scene;
   if (ri.vary && (newer || !x.vary)) x.vary = ri.vary;   // 換句話說的新句子也一樣

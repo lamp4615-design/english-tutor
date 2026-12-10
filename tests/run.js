@@ -884,6 +884,23 @@ function geminiReply(obj) {
   ok(calls.length === 1, '金鑰錯誤不重試');
 })().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => finishTests());
 
+// ---------- 句子很多時輪著出（開車聽、練習） ----------
+{
+  const R = {}; vm.createContext(R);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/practice.js'), 'utf8').match(/function rotate\([\s\S]*?\n}/)[0] + '\nthis.rotate = rotate;', R);
+  const q = [{ id: 'a', heardAt: 200 }, { id: 'b', heardAt: 100 }, { id: 'c' }, { id: 'd' }];
+  ok(R.rotate(q, 'heardAt').map(x => x.id).join('') === 'cdba', '沒聽過的排前面（照原本順序），聽過的從最久以前開始');
+  ok(q.map(x => x.id).join('') === 'abcd', '不改到原本的清單');
+
+  const m = {}; vm.createContext(m);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/sync.js'), 'utf8') + '\nthis.syncBase = syncBase; this.mergeData = mergeData;', m);
+  const data = items => ({ lessons: [{ id: 'L', title: 't', items }], settings: {}, stats: { days: {} } });
+  const item = (id, heardAt) => Object.assign({ id, en: id, zh: id }, heardAt ? { heardAt } : {});
+  const local = data([item('a', 500), item('b'), item('c', 100)]);
+  m.mergeData(local, data([item('a', 300), item('b', 400), item('c', 900)]), m.syncBase(data([item('a'), item('b'), item('c')])));
+  ok(local.lessons[0].items.map(x => x.heardAt).join() === '500,400,900', '兩台聽到哪裡合併時取比較新的');
+}
+
 // ---------- 安裝到手機桌面 ----------
 {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

@@ -21,6 +21,11 @@ function pick(mode, lessonId) {
   const fresh = items.filter(it => it.attempts === 0);
   return reviews.concat(fresh);
 }
+// 輪著出：沒碰過的排前面（照原本順序），都碰過了就從最久以前的開始。句子很多、一次只練一部分時，下次接著後面的
+// field：開車聽看 heardAt（聽完的時間），練習看 lastAt（作答的時間）
+function rotate(items, field) {
+  return items.slice().sort((a, b) => (a[field] || 0) - (b[field] || 0));
+}
 function renderSetup() {
   if (session) return;
   renderToday();
@@ -39,9 +44,12 @@ function renderSetup() {
   const ty = db.settings.selType;
   renderTopic();
   if (!typeRestored && ty && [...$('#selType').options].some(o => o.value === ty)) { $('#selType').value = ty; typeRestored = true; }
+  // 題數也一樣
+  const cnt = db.settings.selCount;
+  if (!countRestored && cnt && [...$('#selCount').options].some(o => o.value === cnt)) { $('#selCount').value = cnt; countRestored = true; }
   updateCounts();
 }
-let typeRestored = false;
+let typeRestored = false, countRestored = false;
 function updateCounts() {
   const id = $('#selLesson').value;
   const items = allItems(id);
@@ -49,11 +57,14 @@ function updateCounts() {
   const fresh = items.filter(it => it.attempts === 0).length;
   const due = items.filter(it => it.attempts > 0 && it.due <= now).length;
   const wrong = items.filter(it => it.attempts > 0 && it.last !== 'correct').length;
-  $('#counts').textContent = `待複習 ${due} 題、新句子 ${fresh} 題、錯題 ${wrong} 題，共 ${items.length} 句`;
+  const heard = items.filter(it => it.heardAt).length;
+  $('#counts').textContent = `待複習 ${due} 題、新句子 ${fresh} 題、錯題 ${wrong} 題，共 ${items.length} 句` + (heard ? `（開車聽過 ${heard} 句）` : '');
 }
 $('#selLesson').onchange = updateCounts;
+$('#selCount').onchange = () => { db.settings.selCount = $('#selCount').value; countRestored = true; save(); };
 $('#startBtn').onclick = () => {
   let q = pick($('#selMode').value, $('#selLesson').value);
+  if ($('#selMode').value !== 'due') q = rotate(q, 'lastAt');   // 待複習本來就照到期日輪
   const n = +$('#selCount').value;
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題，太棒了！' : '目前沒有要複習的題目，可以改選「全部依序」'); return; }

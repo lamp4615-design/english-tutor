@@ -178,8 +178,8 @@ $('#topicArea').addEventListener('click', e => {
     topicPick = null;
     $('#topicText').value = '';
     renderSetup();
-    // 挑好的就是要練的：全部依序、全部題數
-    $('#selLesson').value = 'topic'; $('#selMode').value = 'all'; $('#selCount').value = '0';
+    // 挑好的就是要練的：全部依序；一次幾題照「題數」選的
+    $('#selLesson').value = 'topic'; $('#selMode').value = 'all';
     updateCounts();
     renderTopic();
     toast(`主題「${p.name}」${ids.length} 句，按「開始」就能練（開車聽、情境對話也是這些句子）`);

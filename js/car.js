@@ -108,7 +108,7 @@ async function carPlay() {
   $('#carStatus').textContent = '⚠️ ' + (c.err || '語音產生失敗') + '，先用瀏覽器語音（螢幕請保持開著）';
   c.clips.delete(i);
   await carSpeak(car.queue[i], carOpts(), () => car === c && c.i === i && c.playing);
-  if (car === c && c.i === i && c.playing) carStep(1);
+  if (car === c && c.i === i && c.playing) { c.queue[i].heardAt = Date.now(); save(); carStep(1); }
 }
 async function carSpeak(it, o, alive) {
   if (!window.speechSynthesis) { await new Promise(r => setTimeout(r, 1500)); return; }
@@ -157,12 +157,13 @@ voicePlayer.addEventListener('ended', () => {
   const s = dayStat(dayKey(Date.now()), true), before = s.car;
   s.car += Math.round(voicePlayer.duration) || 0;
   if (before < CAR_ACTIVE_SEC && s.car >= CAR_ACTIVE_SEC && !s.n) toast('開車聽滿 10 分鐘，今天算有練 🔥');
+  car.queue[car.i].heardAt = Date.now();   // 整句聽完才算聽過，下次從沒聽過的開始
   save();
   carStep(1);
 });
 
 $('#carBtn').onclick = () => {
-  let q = pick($('#selMode').value, $('#selLesson').value);
+  let q = rotate(pick($('#selMode').value, $('#selLesson').value), 'heardAt');
   const n = +$('#selCount').value;
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題可以聽' : '目前沒有要複習的句子，可以改選「全部依序」'); return; }
