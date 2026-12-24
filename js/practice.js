@@ -4,6 +4,7 @@
 const activeLessons = () => db.lessons.filter(l => !l.paused);
 function allItems(lessonId) {
   if (lessonId === 'topic') return topicItems();   // 🏷️ 挑主題練（js/topic.js）
+  if (lessonId === 'week') return weekItems();     // 🎯 本週重點（js/week.js）
   const ls = lessonId === 'all' ? activeLessons() : db.lessons.filter(l => l.id === lessonId);
   return ls.flatMap(l => l.items).filter(it => it.en && it.zh);
 }
@@ -29,17 +30,26 @@ function rotate(items, field) {
 function renderSetup() {
   if (session) return;
   renderToday();
+  renderWeek();
   const has = db.lessons.length > 0;
   $('#noLesson').classList.toggle('hidden', has);
   $('#setupForm').classList.toggle('hidden', !has);
   if (!has) return;
   const sel = $('#selLesson'), prev = sel.value, g = lessonGroups();
   const opt = l => `<option value="${l.id}">${l.paused ? '⏸ ' : ''}${esc(l.title)}</option>`;
-  const tn = topicItems().length;
+  const tn = topicItems().length, wn = weekItems().length;
   sel.innerHTML = (db.lessons.length > 1 ? `<option value="all">全部課文${db.lessons.some(l => l.paused) ? '（暫停的除外）' : ''}</option>` : '') +
+    (wn ? `<option value="week">🎯 本週：${esc(weekCur().name)}（${wn} 句）</option>` : '') +
     (tn ? `<option value="topic">🏷️ 主題：${esc(topicStore.cur.name)}（${tn} 句）</option>` : '') +
     g.mine.concat(g.main).map(opt).join('') + (g.drills.length ? `<optgroup label="🎯 專練">${g.drills.map(opt).join('')}</optgroup>` : '');
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  // 剛打開 App、剛設好本週重點、另一台換了：先選本週重點（之後照你手動選的）。取消了就回到待複習
+  const wk = wn ? weekCur().at : 0;
+  if (wk !== weekSelected) {
+    if (wn) sel.value = 'week';
+    $('#selMode').value = wn ? 'all' : 'due';
+    weekSelected = wk;
+  }
   // 題型下拉選單：打開 App 時換成上次用的（之後在這次打開期間就照你手動選的）
   const ty = db.settings.selType;
   renderTopic();
@@ -68,7 +78,8 @@ $('#startBtn').onclick = () => {
   const n = +$('#selCount').value;
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題，太棒了！' : '目前沒有要複習的題目，可以改選「全部依序」'); return; }
-  startSession(q, $('#selType').value, $('#selLesson').value === 'topic' ? `🏷️ ${topicStore.cur.name}` : '');
+  const id = $('#selLesson').value;
+  startSession(q, $('#selType').value, id === 'topic' ? `🏷️ ${topicStore.cur.name}` : id === 'week' ? `🎯 ${weekCur().name}` : '');
   db.settings.selType = $('#selType').value;   // 記住上次選的題型
   save();
 };

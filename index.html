@@ -245,6 +245,9 @@ textarea.ed::placeholder{color:var(--muted);font-weight:400}
 .topic-box{margin-top:10px;border:1px solid var(--accent);border-radius:12px;padding:4px 12px 0}
 .topic-box .batch{top:60px}
 label.tp .grow{flex:1;min-width:0}
+#weekNow .w{font-size:18px}
+#weekNow .muted{margin-top:4px}
+#weekNow:not(.hidden)+#weekAsk{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
 label.tp.off .grow{opacity:.45}
 label.tp .flag{display:inline-block;margin-top:2px}
 .paste-head h2{display:inline;margin:0}
@@ -306,6 +309,21 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
     <div class="focus hidden" id="focus"></div>
     <button class="btn primary big" id="todayBtn"></button>
     <div class="levels" id="levels"></div>
+  </div>
+
+  <div class="card" id="weekCard">
+    <h2>🎯 本週要教什麼</h2>
+    <div id="weekNow" class="hidden"></div>
+    <div id="weekAsk">
+      <p class="muted" style="margin-top:-6px">說一句就好，App 會從課文和雲端還沒匯入的教材挑出約 15 句。開車聽和今天的練習都先用這些。</p>
+      <div class="topic-ask">
+        <button class="btn mic primary" id="weekMic">🎤 說要教什麼</button>
+        <button class="btn small" id="weekType">⌨️ 打字</button>
+        <input type="text" id="weekText" class="hidden" placeholder="例如：下週教跳繩基本跳" autocomplete="off">
+        <button class="btn small hidden" id="weekSend">挑句子</button>
+      </div>
+    </div>
+    <div id="weekBox" class="topic-box hidden"></div>
   </div>
 
   <div class="card hidden letter" id="letterCard">
@@ -634,6 +652,7 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
 <script src="js/chat.js"></script>
 <script src="js/want.js"></script>
 <script src="js/topic.js"></script>
+<script src="js/week.js"></script>
 <script src="js/car.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/lessons.js"></script>

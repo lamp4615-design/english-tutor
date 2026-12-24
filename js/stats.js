@@ -127,18 +127,22 @@ function pronWeak(days = 14) {
 
 // ---------- 今日任務 ----------
 // 待複習太多（超過目標兩倍）時，今天只排目標的量，其他的平均分到之後幾天，不讓人一打開就有壓力
+// 🎯 本週重點（js/week.js）的句子排最前面：到期的、還沒練過的都先出，練完才輪到其他的（暫停的課裡的也算，是自己挑的）
 function todayPlan() {
-  const items = allItems('all'), now = Date.now();
-  const due = items.filter(it => it.attempts > 0 && it.due <= now).sort((a, b) => a.due - b.due);
+  const now = Date.now(), week = weekItems(), inWeek = new Set(week.map(it => it.id));
+  const items = allItems('all').filter(it => !inWeek.has(it.id));
+  const dueOf = a => a.filter(it => it.attempts > 0 && it.due <= now).sort((x, y) => x.due - y.due);
+  const weekDue = dueOf(week), restDue = dueOf(items), due = weekDue.concat(restDue);
   // 新句子：「我的句子」（自己想說的話）排在課文前面
   const mine = new Set(((mineLesson() || {}).items || []).map(it => it.id));
-  const fresh = items.filter(it => it.attempts === 0).sort((a, b) => mine.has(b.id) - mine.has(a.id));
+  const weekFresh = week.filter(it => it.attempts === 0);
+  const restFresh = items.filter(it => it.attempts === 0).sort((a, b) => mine.has(b.id) - mine.has(a.id));
   const done = dayStat(dayKey(now)).n;
   const left = Math.max(goal() - done, 0);
   const size = left || 5;
-  const reviews = due.slice(0, size);
-  const queue = reviews.concat(fresh.slice(0, size - reviews.length));
-  return { due, fresh, done, left, queue, overflow: due.length > goal() * 2 ? due.slice(goal()) : [] };
+  const queue = weekDue.concat(weekFresh, restDue, restFresh).slice(0, size);
+  return { due, fresh: weekFresh.concat(restFresh), done, left, queue, nw: queue.filter(it => inWeek.has(it.id)).length,
+    overflow: due.length > goal() * 2 ? due.slice(goal()).filter(it => !inWeek.has(it.id)) : [] };
 }
 function lastActiveBefore(today) {
   const keys = Object.keys(db.stats.days).filter(k => k < today && isActive(db.stats.days[k])).sort();
@@ -159,7 +163,7 @@ function renderToday() {
   const mine = new Set(((mineLesson() || {}).items || []).map(it => it.id)), nm = p.queue.filter(it => mine.has(it.id)).length;
   $('#todayPlan').textContent = !p.queue.length ? '所有句子都練過了，可以到「課文」加新的，或用「🙋 我想說…」收自己想說的話'
     : (p.left ? '接下來：' : '想多練的話：') + [nr && `複習 ${nr} 句`, nf && `新句子 ${nf} 句`].filter(Boolean).join('＋') +
-      (nm ? `（其中 📝 我的句子 ${nm} 句）` : '') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
+      (p.nw || nm ? `（其中 ${[p.nw && `🎯 本週重點 ${p.nw} 句`, nm && `📝 我的句子 ${nm} 句`].filter(Boolean).join('、')}）` : '') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
   $('#streak').innerHTML = `<b>🔥 ${st.current}</b>連續天數${st.restLeft ? '' : '<br>本週補休已用'}`;
   $('#todayBtn').textContent = p.left ? '開始今天的練習' : '再多練 5 句';
   $('#todayBtn').disabled = !p.queue.length;

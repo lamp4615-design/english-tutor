@@ -85,6 +85,8 @@ function mergeData(local, remote, base) {
     letters[wk] = l ? Object.assign({}, r, { read: !!(r.read || l.read) }) : r;
   });
   if (Object.keys(letters).length) ls.letters = letters;
+  // 本週重點（js/week.js）：用比較晚設定的那邊；取消也算一次設定（off），不會被另一台的舊重點蓋回來
+  if (rs.week && (!ls.week || (rs.week.at || 0) > (ls.week.at || 0))) ls.week = rs.week;
   const pw = mergePw(ls.pw, rs.pw);
   if (pw) ls.pw = pw;
   if (!(b && ls.goal !== b.goal) && rs.goal !== undefined) ls.goal = rs.goal;

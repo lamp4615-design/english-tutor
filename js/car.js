@@ -167,6 +167,10 @@ $('#carBtn').onclick = () => {
   const n = +$('#selCount').value;
   if (n) q = q.slice(0, n);
   if (!q.length) { toast($('#selMode').value === 'wrong' ? '沒有錯題可以聽' : '目前沒有要複習的句子，可以改選「全部依序」'); return; }
+  startCar(q);
+};
+// 自選練習的「🚗 開車聽」和本週重點的「🚗 開車聽這 N 句」都從這裡開始（要在按鈕的點擊裡呼叫，才能自動播）
+function startCar(q) {
   unlockVoice();
   const c = db.settings.car || {};
   if (c.think) $('#carThink').value = c.think;
@@ -177,7 +181,7 @@ $('#carBtn').onclick = () => {
   $('#summary').classList.add('hidden');
   $('#car').classList.remove('hidden');
   carPlay();
-};
+}
 $('#carPlay').onclick = () => { if (car.playing) carPause(); else carResume(); };
 $('#carPrev').onclick = () => { unlockVoice(); carStep(-1); };
 $('#carNext').onclick = () => { unlockVoice(); carStep(1); };

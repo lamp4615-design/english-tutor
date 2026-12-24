@@ -824,6 +824,109 @@ function geminiReply(obj) {
   ok(gs[0].dups.map(x => x.id).join() === 'a' && gs[1].dups.map(x => x.id).sort().join() === 'b,d', '記下合併掉的是哪幾句（可以從課文刪掉）');
 }
 
+// ---------- 🎯 本週要教什麼（js/week.js） ----------
+const weekTests = (async () => {
+  const read = f => fs.readFileSync(path.join(root, 'js', f), 'utf8');
+  const code = read('week.js'), cut = code.indexOf('// 錄音：說要教什麼');
+  const mk = (id, en, x) => Object.assign({ id, en, zh: '中' + id, box: 0, due: 0, attempts: 0, correct: 0, lastAt: 0 }, x);
+  const els = {}, toasts = [], calls = [];
+  const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, scrollIntoView() {}, value: '', innerHTML: '', textContent: '' });
+  let n = 0, reply = () => ({}), drive = {}, badFolder = false;
+  const W = {
+    console, Date, $: s => els[s] || (els[s] = el()), toast: t => toasts.push(t), esc: s => String(s), save() {}, renderSetup() {}, audioModel: () => 'a', rec: null,
+    WEEK_REC: { label: '🎤' }, uid: () => 'n' + n++, DAY: 864e5,
+    db: { lessons: [], settings: { folders: ['F1', 'F2'] }, stats: { days: {} } },
+    gemini: async (sys, user, audio) => { calls.push({ sys, user, audio }); return reply(calls.length, user); },
+    run: async (fn, a) => {
+      if (fn === 'listDriveFiles') { if (badFolder && a === 'F2') throw new Error('x'); return { files: Object.keys(drive).filter(id => drive[id].folder === a).map(id => ({ id, name: drive[id].name })) }; }
+      if (drive[a].text == null) throw new Error('讀不到');
+      return { title: drive[a].name, text: drive[a].text };
+    }
+  };
+  vm.createContext(W);
+  const g = (f, re) => read(f).match(re)[0];
+  vm.runInContext([
+    g('editor.js', /const hasZh = .*/), g('editor.js', /const enWords = .*/), g('editor.js', /const normEn = .*/),
+    g('practice.js', /const list = .*/), g('practice.js', /const activeLessons = .*/), g('practice.js', /const everyItem = .*/), g('practice.js', /function allItems\([\s\S]*?\n}/),
+    g('lessons.js', /const findItem = .*/), g('lessons.js', /function newItem\([\s\S]*?\n}/), "const MINE_ID = 'mine';", g('lessons.js', /const mineLesson = .*/),
+    g('topic.js', /const dupKey = .*/), g('topic.js', /function groupDups\([\s\S]*?\n}/), g('topic.js', /function topicLocal\([\s\S]*?\n}/), g('topic.js', /const lessonOf = .*/),
+    "const goal = () => 10, dayKey = () => 'd', dayStat = () => ({ n: 0 });", g('stats.js', /function todayPlan\([\s\S]*?\n}/),
+    code.slice(0, cut),
+    'Object.assign(this, { weekRows, weekFind, weekKeep, weekItems, weekCur, todayPlan, getPick: () => weekPick, getBusy: () => weekBusy });'
+  ].join('\n'), W);
+
+  // 挑句子的規則
+  const lines = [mk('a', 'Swing the rope.'), mk('b', 'Line up!'), mk('c', 'Jump with both feet.')];
+  const files = [{ name: '第57天', text: '1. **Let’s get into groups of six.** 我們分成六人一組。\n2. Take turns — being the turner. 輪流。\n3. swing the ROPE! 甩繩。\n4. I can do it!' }];
+  const best = mk('a2', 'swing the rope', { attempts: 5 });
+  const rows = W.weekRows([
+    { f: 1, en: 'I can do it!', zh: '我做得到！', who: 'S' }, { n: 1, who: 'T' }, { n: 2, who: 'T' }, { n: 99, who: 'T' },
+    { f: 1, en: "Let's get into groups of six.", zh: '我們分成六人一組。', who: 'T' }, { f: 1, en: 'Swing the rope!', zh: '甩繩。', who: 'T' },
+    { f: 1, en: 'Make a big circle now.', zh: '圍成大圈。', who: 'T' }, { f: 1, en: 'groups of si', zh: '半個字', who: 'T' }, { f: 1, en: 'Take turns being the turner.', zh: '', who: 'T' }, { f: 3, en: 'I can do it!', zh: 'x' }
+  ], lines, files, lines.concat(best));
+  ok(rows.map(r => r.it.en).join('|') === "swing the rope|Let's get into groups of six.|I can do it!", '老師口令排前面；重複的、兩個字以下的、教材裡找不到的、沒中文的都不收：' + rows.map(r => r.it.en).join('|'));
+  ok(rows[0].it === best && !rows[0].file, '課文已經有的用練最多次的那句，練習紀錄接得下去');
+  ok(rows[1].file === '第57天' && rows[1].it.src === "Let's get into groups of six." && rows[1].it.attempts === 0, '教材裡的新句子：記下從哪份來');
+
+  // 整個流程：先看標題、再讀內容；還沒匯入的教材不用先匯入
+  W.db.lessons = [
+    { id: 'L1', title: '第01天｜跳繩 D1', sourceId: 'done', items: [mk('a', 'Swing the rope.'), mk('c', 'Jump with both feet.', { attempts: 2, due: 1 }), mk('w', 'Rope')] },
+    { id: 'L2', title: '樂樂棒球', items: [mk('x', 'Hit the ball hard.', { attempts: 1, due: 5 }), mk('y', 'Run to first base.')] },
+    { id: 'L3', title: '專練', drill: true, items: [mk('z', 'Drill this one now.')] }
+  ];
+  drive = { done: { folder: 'F1', name: '第01天｜跳繩 D1', text: 'x' }, d57: { folder: 'F1', name: '第57天｜長繩 D7', text: files[0].text }, bad: { folder: 'F2', name: '第58天', text: null }, ball: { folder: 'F2', name: '樂樂棒球', text: 'Hit it.' } };
+  reply = i => i === 1 ? { said: '', topic: '長繩分組', lessons: [1, 1, 9], files: [1, 2] }
+    : { picks: [{ n: 1, who: 'T' }, { f: 1, en: 'Let’s get into groups of six.', zh: '我們分成六人一組。', who: 'T' }, { n: 2, who: 'T' }] };
+  await W.weekFind('下週教長繩分組', null);
+  ok(calls.length === 2, '只問 Gemini 兩次：' + calls.length);
+  ok(/1｜第57天｜長繩 D7/.test(calls[0].user) && !/教材】[\s\S]*第01天/.test(calls[0].user) && !/專練/.test(calls[0].user), '第一次只給標題：匯入過的教材、專練不列');
+  ok(/我們分成六人一組/.test(calls[1].user) && /1｜Swing the rope\./.test(calls[1].user) && !/｜Rope｜/.test(calls[1].user) && !/Hit the ball/.test(calls[1].user), '第二次給教材內容和相關課文的句子，只有一個字的、無關的課不給');
+  const p = W.getPick();
+  ok(p.name === '長繩分組' && p.rows.length === 3 && p.sel.size === 3 && /1 份教材讀不到/.test(p.note), '有一份教材讀不到：照樣挑，並說一聲：' + p.note);
+  ok(W.db.lessons.length === 3 && !W.db.stats.week, '還沒確認前不動課文');
+  W.weekKeep();
+  const nl = W.db.lessons[3];
+  ok(nl && nl.title === '🎯 長繩分組' && nl.week && nl.items.length === 1 && !nl.sourceId, '確認後：新句子收進「🎯 長繩分組」，原教材之後仍可整份匯入');
+  ok(W.weekItems().map(it => it.id).join() === ['a', nl.items[0].id, 'c'].join(), '本週重點照挑的順序');
+
+  // 今天的練習：本週到期 → 本週新句子 → 其他到期 → 其他新句子
+  const q = W.todayPlan();
+  ok(q.queue.map(it => it.id).join() === ['c', 'a', nl.items[0].id, 'x', 'w', 'y', 'z'].join() && q.nw === 3, '今天的練習先出本週重點：' + q.queue.map(it => it.id).join());
+  W.db.lessons[0].paused = true;
+  ok(W.todayPlan().queue[0].id === 'c' && !W.todayPlan().queue.some(it => it.id === 'w'), '課暫停了，自己挑進本週重點的還是會出，其他的不出');
+  delete W.db.lessons[0].paused;
+  const keepL = W.db.lessons;
+  W.db.lessons = [{ id: 'B', title: 'B', items: Array.from({ length: 30 }, (_, i) => mk('q' + i, 'Sentence number ' + i, { attempts: 1, due: i + 1 })) }];
+  W.db.stats.week = { name: 'k', ids: Array.from({ length: 15 }, (_, i) => 'q' + (29 - i)), at: 1 };
+  const o = W.todayPlan();
+  ok(o.queue.every(it => +it.id.slice(1) >= 15) && o.overflow.length === 15 && o.overflow.every(it => +it.id.slice(1) < 15), '待複習太多要往後排時，本週重點的不往後排');
+  W.db.stats.week = { off: true, at: 2 };
+  ok(W.todayPlan().queue.map(it => it.id).join() === Array.from({ length: 10 }, (_, i) => 'q' + i).join() && W.todayPlan().overflow.length === 20, '沒有本週重點時，跟原本一樣照到期日');
+  W.db.lessons = keepL;
+
+  // 出狀況時
+  calls.length = 0; toasts.length = 0; badFolder = true;
+  reply = () => { throw new Error('超過免費額度'); };
+  await W.weekFind('跳繩', null);
+  ok(W.getPick() && W.getPick().rows.map(r => r.it.id).join() === 'a,c' && /超過免費額度/.test(W.getPick().note) && /1 個雲端資料夾讀不到/.test(W.getPick().note), 'Gemini 連不上：先列出課文裡找得到的，並說明原因');
+  vm.runInContext('weekPick = null', W);
+  await W.weekFind('下週教游泳', null);
+  ok(!W.getPick() && /超過免費額度/.test(toasts.join()) && W.getBusy() === '', '課文裡也找不到：直接說原因，按鈕恢復');
+  toasts.length = 0; reply = () => ({ said: '', topic: '', lessons: [], files: [] });
+  await W.weekFind(null, { data: 'x' });
+  ok(/沒有聽清楚/.test(toasts.join()) && !W.getPick(), '錄音沒聽清楚：請使用者再說一次');
+
+  // 兩台裝置：比較晚設定的贏；取消不會被舊的蓋回來
+  const m = {};
+  vm.createContext(m);
+  vm.runInContext(read('sync.js') + '\nthis.mergeData = mergeData;', m);
+  const d = week => ({ lessons: [], settings: {}, stats: Object.assign({ days: {} }, week && { week }) });
+  const merged = (a, b) => m.mergeData(d(a), d(b), null).stats.week;
+  ok(merged({ name: '舊', at: 1 }, { name: '新', at: 2 }).name === '新' && merged({ name: '新', at: 2 }, { name: '舊', at: 1 }).name === '新', '本週重點：兩台都設過，用比較晚的');
+  ok(merged(null, { name: '新', at: 2 }).name === '新' && merged({ name: '新', at: 2 }, null).name === '新', '本週重點：只有一台有，兩台都會有');
+  ok(merged({ off: true, at: 3 }, { name: '舊', at: 1 }).off === true, '取消之後，不會被另一台的舊重點蓋回來');
+})().catch(e => ok(false, '本週重點測試出錯：' + e.stack));
+
 // ---------- 長課文分段整理（js/lessons.js） ----------
 (async () => {
   const src = fs.readFileSync(path.join(root, 'js/lessons.js'), 'utf8');
@@ -896,7 +999,7 @@ function geminiReply(obj) {
   L.gemini = async () => { calls.push(1); throw new Error('金鑰或模型名稱有問題：bad'); };
   try { await L.extractItems('Hi.'); } catch (e) {}
   ok(calls.length === 1, '金鑰錯誤不重試');
-})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => voiceTests).then(() => finishTests());
+})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => voiceTests).then(() => weekTests).then(() => finishTests());
 
 // ---------- 句子很多時輪著出（開車聽、練習） ----------
 {
