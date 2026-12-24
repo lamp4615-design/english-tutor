@@ -86,8 +86,10 @@ function makeEnv() {
       sleep: ms => sleeps.push(ms),
       getUuid: () => require('crypto').randomUUID(),
       DigestAlgorithm: { MD5: 'md5' },
-      // Apps Script 回傳的是有正負號的位元組
-      computeDigest: (alg, s) => [...require('crypto').createHash(alg).update(s, 'utf8').digest()].map(b => (b > 127 ? b - 256 : b))
+      Charset: { UTF_8: 'utf8', US_ASCII: 'ascii' },
+      // 跟真的 Apps Script 一樣：沒指定 UTF-8 時，中文字全部變成「?」再計算（2026-12-24 用雲端的實際檔名確認過）
+      // 回傳的是有正負號的位元組
+      computeDigest: (alg, s, charset) => [...require('crypto').createHash(alg).update(charset === 'utf8' ? s : s.replace(/[^\x00-\x7f]/g, '?'), 'utf8').digest()].map(b => (b > 127 ? b - 256 : b))
     },
     UrlFetchApp: {
       fetch: (url, opt) => {
@@ -349,6 +351,18 @@ function geminiReply(obj) {
   t.fetches.length = 0;
   t.env.tts('I went to the library yesterday.', false);
   ok(t.fetches.length === 0, '加了中文之後，原本英文的語音快取還是有效');
+
+  // 字數一樣的中文以前會共用同一個語音檔：畫面是「太棒了！」，唸出來卻是「快速開始」
+  t.fetches.length = 0;
+  t.queue([audioReply('audio/wav', 'RkFTVA=='), audioReply('audio/wav', 'R1JFQVQ=')]);
+  t.env.tts('快速開始', false, 'zh');
+  ok(t.env.tts('太棒了！', false, 'zh').data === 'R1JFQVQ=' && t.fetches.length === 2, '字數一樣的兩句中文各有自己的語音檔');
+  t.queue([audioReply('audio/wav', 'TkVXMQ==')]);
+  t.env.tts('太棒了！', false, 'zh', true);
+  ok(t.env.tts('快速開始', false, 'zh').data === 'RkFTVA==', '重新產生一句，不會把同字數的另一句換掉');
+  ok(t.env.tts('太棒了！', false, 'zh').v === 2 && t.env.tts('I went to the library yesterday.', false).v === 2, '回傳帶版本，網頁認得出是修好的後端');
+  const enName = [...require('crypto').createHash('md5').update('Kore|normal|I went to the library yesterday.').digest('hex')].join('') + '.json';
+  ok(t.folders[folderId].files.some(f => t.files[f].name === enName), '英文的檔名沒有變，雲端已經存好的英文語音繼續用');
 
   t.fetches.length = 0;
   t.queue([audioReply('audio/wav', 'UkVET08=')]);
@@ -882,7 +896,7 @@ function geminiReply(obj) {
   L.gemini = async () => { calls.push(1); throw new Error('金鑰或模型名稱有問題：bad'); };
   try { await L.extractItems('Hi.'); } catch (e) {}
   ok(calls.length === 1, '金鑰錯誤不重試');
-})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => finishTests());
+})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => voiceTests).then(() => finishTests());
 
 // ---------- 句子很多時輪著出（開車聽、練習） ----------
 {
@@ -921,6 +935,32 @@ function geminiReply(obj) {
   ok([...html.matchAll(/<script src="(js\/[\w-]+\.js)"/g)].every(m => shell.includes('./' + m[1])), '每個程式檔都在 sw.js 的離線清單裡');
   ok(/req\.method !== 'GET'/.test(sw) && /origin !== location\.origin/.test(sw), 'sw.js 不碰後端呼叫');
 }
+
+// ---------- 這台裝置存的語音 ----------
+// 以前存錯的中文語音要清掉、英文的留著；後端還沒更新時，中文不能存進來
+const voiceTests = (async () => {
+  const src = fs.readFileSync(path.join(root, 'js/audio.js'), 'utf8');
+  const code = src.slice(src.indexOf("const VOICE_STORE"), src.indexOf('// Gemini 回傳 WAV 或原始 PCM'));
+  const load = async (entries, reply) => {
+    const m = new Map(entries), calls = [];
+    const store = { keys: async () => [...m.keys()].map(url => ({ url })), delete: async r => m.delete(r.url), match: async k => m.has(k) ? { json: async () => m.get(k) } : undefined, put: async (k, r) => { m.set(k, r.body); } };
+    const V = { location: { origin: 'https://x' }, caches: { open: async () => store }, Response: function (b) { this.body = JSON.parse(b); }, logPerf() {}, run: async (fn, text, slow, lang) => { calls.push(lang + ':' + text); return reply(text); } };
+    vm.createContext(V);
+    vm.runInContext(code + '\nthis.voiceData = voiceData;', V);
+    await new Promise(r => setTimeout(r, 0));
+    return { V, m, calls };
+  };
+  const u = (...p) => 'https://x/__voice/' + encodeURIComponent(p.join('|'));
+  const old = [[u('zh', 'normal', '太棒了！'), { data: '別句' }], [u('en', 'normal', 'Great!'), { data: 'great' }]];
+  const a = await load(old, t => ({ data: t, v: 2 }));
+  ok(!a.m.has(u('zh', 'normal', '太棒了！')) && a.m.has(u('en', 'normal', 'Great!')), '打開時清掉以前存錯的中文語音，英文的留著');
+  ok((await a.V.voiceData('太棒了！', false, 'zh')).data === '太棒了！' && a.calls.length === 1, '中文重新跟後端拿，不用以前存的');
+  ok((await a.V.voiceData('太棒了！', false, 'zh')).data === '太棒了！' && a.calls.length === 1, '拿到對的之後存在這台裝置，第二次不用再拿');
+  ok((await a.V.voiceData('Great!', false, '')).data === 'great' && a.calls.length === 1, '英文直接用原本存好的');
+  const b = await load([], t => ({ data: t }));
+  await b.V.voiceData('太棒了！', false, 'zh'); await b.V.voiceData('Great!', false, '');
+  ok(b.m.size === 1 && b.m.has(u('en', 'normal', 'Great!')), '後端還是舊版時，中文語音不存在這台裝置（可能是別句的）');
+})().catch(e => ok(false, '裝置語音測試出錯：' + e.stack));
 
 // 分段整理的測試是非同步的，等它跑完再印結果
 function finishTests() {

@@ -270,9 +270,18 @@ function loadVoice(text, slow) {
 }
 // 語音也存在這台裝置（瀏覽器的 Cache Storage）：同一句第二次起直接播，不用再經過 Apps Script
 const VOICE_STORE = 'english-tutor-voices';
+// 中文用 zh2：2026-12-24 以前存的中文語音可能是別句的（後端檔名算錯，字數一樣就共用一個檔），不再使用、打開時清掉。英文的照用
+const voiceKey = (text, slow, lang) => location.origin + '/__voice/' + encodeURIComponent([lang === 'zh' ? 'zh2' : lang || 'en', slow ? 'slow' : 'normal', text].join('|'));
+async function dropOldZhVoices() {
+  const store = await caches.open(VOICE_STORE);
+  const old = (await store.keys()).filter(r => r.url.includes('/__voice/zh%7C'));
+  await Promise.all(old.map(r => store.delete(r)));
+  return old.length;
+}
+dropOldZhVoices().catch(() => {});
 // fresh：這句唸錯了，不用存好的，重新產生並蓋掉（雲端和這台裝置都換成新的）
 async function voiceData(text, slow, lang, fresh) {
-  const key = location.origin + '/__voice/' + encodeURIComponent([lang || 'en', slow ? 'slow' : 'normal', text].join('|'));
+  const key = voiceKey(text, slow, lang);
   let store = null;
   try {
     store = await caches.open(VOICE_STORE);
@@ -280,7 +289,8 @@ async function voiceData(text, slow, lang, fresh) {
     if (hit) { logPerf('tts（這台裝置）', 0); return await hit.json(); }
   } catch (e) {}
   const a = await run('tts', text, !!slow, lang || '', !!fresh);
-  if (store) store.put(key, new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } })).catch(() => {});
+  // 後端還是舊版（沒有 v: 2）時，中文語音可能是別句的，先不存在這台裝置
+  if (store && (lang !== 'zh' || a.v >= 2)) store.put(key, new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } })).catch(() => {});
   return a;
 }
 // Gemini 回傳 WAV 或原始 PCM（audio/L16;rate=24000），PCM 要自己加上 WAV 檔頭

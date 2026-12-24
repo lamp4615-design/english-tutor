@@ -10,6 +10,8 @@ const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const TTS_MODELS = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts'];
 const TTS_VOICE = 'Kore';
 const TTS_FOLDER_NAME = '英文家教語音';
+// 語音檔名的算法版本，跟著語音一起回傳。2＝中文檔名用 UTF-8 算（之前字數一樣的中文會拿到別句的語音）；網頁看到 2 才把中文語音存在裝置裡
+const TTS_V = 2;
 
 // 網頁可以呼叫的函式
 const API = { loadData, saveData, setApiKey, listDriveFiles, getDriveText, gemini, tts };
@@ -220,21 +222,22 @@ function genConfig_(model) {
 
 // ---------- 語音 ----------
 // 用 Gemini 產生真人語調的發音。產生過的存在雲端硬碟「英文家教語音」資料夾，同一句下次直接拿，不用再等、也不耗額度
-// 回傳 { mime, data }：mime 可能是 audio/wav 或 audio/L16;rate=24000（網頁會自己轉成 WAV）
+// 回傳 { mime, data, v }：v 見 TTS_V；mime 可能是 audio/wav 或 audio/L16;rate=24000（網頁會自己轉成 WAV）
 // lang：'zh' 唸中文（開車聽用），其他都唸英文
 // fresh：true＝這句唸錯了，丟掉存好的語音重新產生
 function tts(text, slow, lang, fresh) {
   text = String(text || '').trim();
   if (!text) throw new Error('沒有要唸的句子');
   const zh = lang === 'zh';
-  const name = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, TTS_VOICE + '|' + (zh ? 'zh|' : '') + (slow ? 'slow' : 'normal') + '|' + text)
+  // 一定要指定 UTF_8：不指定的話中文字全部變成「?」，字數一樣的句子會算出同一個檔名、互相拿錯語音
+  const name = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, TTS_VOICE + '|' + (zh ? 'zh|' : '') + (slow ? 'slow' : 'normal') + '|' + text, Utilities.Charset.UTF_8)
     .map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('') + '.json';
   const folder = ttsFolder_();
   const hit = folder.getFilesByName(name);
   if (fresh) {
     while (hit.hasNext()) hit.next().setTrashed(true);
   } else if (hit.hasNext()) {
-    return JSON.parse(hit.next().getBlob().getDataAsString());
+    return Object.assign(JSON.parse(hit.next().getBlob().getDataAsString()), { v: TTS_V });
   }
 
   const key = props_().getProperty('GEMINI_API_KEY');
@@ -272,7 +275,7 @@ function tts(text, slow, lang, fresh) {
   if (!audio) throw new Error('語音產生失敗，請再試一次');
   const result = { mime: audio.inlineData.mimeType, data: audio.inlineData.data };
   folder.createFile(name, JSON.stringify(result), 'application/json');
-  return result;
+  return Object.assign(result, { v: TTS_V });
 }
 
 function ttsFolder_() {
