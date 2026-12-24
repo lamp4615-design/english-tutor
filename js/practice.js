@@ -91,7 +91,6 @@ async function startSession(queue, type = 'smart', intro = '') {
   unlockVoice();   // 在按鈕的點擊裡先解鎖播放器，聽力題、情境題的對方才能自動唸
   wakeAudio();     // 同樣要在點擊裡叫醒，才量得到開口時間、說完自動送出
   const s = session = { queue, i: 0, results: [], before: snapshot(), type, intro };
-  $('#letterCard').classList.add('hidden');
   $('#home').classList.add('hidden');
   $('#summary').classList.add('hidden');
   $('#quiz').classList.remove('hidden');

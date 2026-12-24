@@ -147,6 +147,7 @@ async function syncFromServer(quick) {
   cacheData();
   if (dirty) save();
   else if (!session) renderToday();   // 讀到雲端後才能寫教練信
+  weekPrep();   // 本週的語音沒備完的接著備（上面重畫首頁時還沒算載入好，要在這裡叫）
   return true;
 }
 

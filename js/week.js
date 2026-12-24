@@ -150,10 +150,13 @@ function renderWeek() {
     const days = Math.floor((Date.now() - (w.since || w.at)) / DAY), n = f => its.filter(f).length;
     $('#weekNow').innerHTML = `<div><b class="w">${esc(w.name)}</b>（${its.length} 句）</div>
       <div class="muted">練過 ${n(it => it.attempts > 0)} 句・開車聽過 ${n(it => it.heardAt)} 句。今天的練習會先出這些。</div>
+      <div class="muted" id="weekPrep"></div>
       ${days >= WEEK_OLD && !weekAsking ? `<div class="muted">這是 ${days} 天前選的，教完了就按「換主題」。</div>` : ''}
       <div class="actions"><button class="btn primary" data-week-car>🚗 開車聽這 ${its.length} 句</button><span class="grow"></span>
         <button class="btn small" data-week-edit>看句子</button>${weekAsking ? '<button class="btn small" data-week-back>不換了</button>' : '<button class="btn small" data-week-change>換主題</button>'}
         <button class="btn small" data-week-off>✕ 不用了</button></div>`;
+    showPrep();
+    weekPrep();
   }
   const box = $('#weekBox');
   box.classList.toggle('hidden', !p);
@@ -168,6 +171,56 @@ function renderWeek() {
         ${r.file && r.it.tr ? '<span class="flag">中文是 Gemini 翻的，看一下對不對</span>' : ''}</span>
         <button class="speak" data-say="${esc(r.it.en)}" title="聽英文">🔊</button></label>`; }).join('')}
     <div class="actions draft-go"><button class="btn primary" data-week-ok${nsel ? '' : ' disabled'}>✓ 本週就練這 ${nsel} 句</button><span class="grow"></span><button class="btn" data-week-cancel>取消</button></div>`;
+}
+
+// ---------- 🔊 先把本週的語音備好 ----------
+// 選好本週重點、打開 App 時在背景一句一句備，存在這台裝置，車上訊號差也能播。已經備好的不會重做
+// 知道是用行動網路時先不自動備（約 4 MB），讓使用者自己按。開始開車聽就停（車上會自己載），結束後再接著備
+let prep = null;   // 這次打開 App 備的狀況：{ key, total, ready, run, note }
+const prepWait = sec => new Promise(r => setTimeout(r, sec * 1000));
+async function weekPrep(force) {
+  const its = weekItems(), twice = (db.settings.car || {}).twice !== false;
+  if (!its.length || !loaded || car || !('caches' in window)) return;
+  const key = JSON.stringify([twice, its.map(it => [it.zh, it.en])]);
+  if (prep && prep.key === key && (prep.run || !force)) return;
+  const p = prep = { key, total: 0, ready: 0, run: true, note: '' }, alive = () => prep === p && !car;
+  try {
+    const todo = [];
+    for (const it of its) { if (await carReady(it, twice)) p.ready++; else todo.push(it); }
+    p.total = its.length;
+    const net = navigator.connection || {};
+    if (todo.length && !force && (net.type === 'cellular' || net.saveData)) { p.note = '現在是行動網路，先不自動下載'; return; }
+    let bad = 0;
+    for (const it of todo) {
+      for (let again = false; alive(); again = true) {
+        showPrep();
+        try { await Promise.all(carVoices(it, twice).map(a => voiceData(...a))); p.ready++; p.note = ''; break; }
+        catch (e) {
+          const quota = /額度/.test(e.message);
+          if (again) {
+            if (/語音產生失敗/.test(e.message)) { bad++; p.note = ''; break; }   // 只有這句不行：先跳過，備其他的
+            p.note = quota ? '語音額度暫時用完了，晚點再接著備' : e.message;
+            return;
+          }
+          // 後端分不出是「一分鐘內太多次」還是「今天用完了」：先休息一下再試一次
+          p.note = quota ? '產生得太快，休息 1 分鐘再繼續' : '連線不穩，等一下再試';
+          showPrep();
+          await prepWait(quota ? 60 : 5);
+        }
+      }
+      if (!alive()) return;
+    }
+    if (bad) p.note = `有 ${bad} 句產生失敗`;
+  } finally {
+    p.run = false;
+    if (prep === p) { if (car) prep = null; else showPrep(); }
+  }
+}
+function showPrep() {
+  const el = $('#weekPrep'), p = prep;
+  if (!el) return;
+  el.innerHTML = !p || !p.total ? '' : p.ready >= p.total ? '🔊 語音都備好了，車上訊號差也能聽。'
+    : `🔊 語音備好 ${p.ready} / ${p.total} 句${p.run ? '，備完前請先不要關掉 App' : ''}${p.note ? `（${esc(p.note)}）` : ''}` + (p.run ? '' : ' <button class="btn small" data-week-prep>現在備好</button>');
 }
 
 // 錄音：說要教什麼（中文）
@@ -202,6 +255,7 @@ $('#weekCard').addEventListener('click', e => {
   const on = k => b.hasAttribute('data-week-' + k);
   if (on('ok')) weekKeep();
   else if (on('cancel')) { weekPick = null; renderWeek(); }
+  else if (on('prep')) weekPrep(true);
   else if (on('car')) startCar(rotate(weekItems(), 'heardAt'));
   else if (on('change') || on('back')) { if (rec) cancelRecording(); weekAsking = on('change'); renderWeek(); }
   else if (on('edit')) {

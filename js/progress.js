@@ -229,13 +229,13 @@ const LETTER_PROMPT = `你是學生的英文家教，學生是台灣的成人，
 規則：
 - 3～5 句繁體中文，像真人家教寫的私人短信，溫暖、具體，不要列點、不要說教。
 - 先具體肯定他做到的事，要引用數字（例如練了幾天、哪種錯誤變少、哪個音唸錯變少、哪些字改善了、發音分數進步、開口變快幾秒）。只跟他自己以前比。
-- 再給「這週一個重點」，要小、做得到，跟他最常錯的類型、最常唸錯的音或開口速度有關。
+- 再給他這週的一個小建議，要小、做得到，跟他最常錯的類型、最常唸錯的音或開口速度有關。
 - 上週練得少也不要責備，只說一個很小的目標。
 - 最後一句簡短的鼓勵。
-- action：從資料裡「可以選的行動」挑一個最能練到這週重點的，照抄它的 id。
-只輸出 JSON：{"letter":"","focus":"這週重點（一句話）","action":""}`;
+- action：從資料裡「可以選的行動」挑一個最能練到這個建議的，照抄它的 id。
+只輸出 JSON：{"letter":"","focus":"這週的小建議（一句話，20 個字以內）","action":""}`;
 
-// 這週重點可以直接按的行動：文法專練、發音專練、情境對話、我想說、每天的練習
+// 教練建議可以直接按的行動：文法專練、發音專練、情境對話、我想說、每天的練習
 function focusActions() {
   return [
     ...weakList().slice(0, 2).map(([t]) => ({ id: 'drill:' + t, 說明: `說 5 句練「${t}」` })),
@@ -254,22 +254,30 @@ function runFocus(a, btn) {
   else if (kind === 'want') { $('#wantCard').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#wantMic').focus(); }
   else $('#todayBtn').click();
 }
-// 首頁今日任務卡上的「這週重點」：教練信看完也一直留著，一鍵照著練
+// 首頁今日任務卡上的一行「💡 教練建議」：點開看整封教練信，右邊的按鈕一鍵照著練
+// （不叫「重點」：🎯 本週重點是使用者自己挑的句子，js/week.js）
 function renderFocus() {
   const l = (db.stats.letters || {})[thisWeek()];
-  const show = !!(l && l.focus);
-  $('#focus').classList.toggle('hidden', !show);
-  if (!show) return;
-  const label = FOCUS_BTN[focusKind(l.action)];
-  $('#focus').innerHTML = `<span class="t">🎯 這週重點：${esc(l.focus)}</span>` + (label ? `<button class="btn small primary" data-focus>${label}</button>` : '');
+  $('#focus').classList.toggle('hidden', !l);
+  if (!l) return;
+  $('#letterSum').innerHTML = `💡 ${l.read ? '' : '<span class="badge new">新</span> '}教練建議${l.focus ? '：' + esc(l.focus) : ''}`;
+  $('#letterText').textContent = l.text;
+  const label = l.focus && FOCUS_BTN[focusKind(l.action)], b = $('#letterGo');
+  b.classList.toggle('hidden', !label);
+  b.textContent = label || '';
+  b.disabled = false;
 }
+$('#letter').addEventListener('toggle', () => {
+  const l = (db.stats.letters || {})[thisWeek()];
+  if ($('#letter').open && l && !l.read) { l.read = true; save(); renderFocus(); }
+});
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-focus]');
   if (!b || b.disabled) return;
   const l = (db.stats.letters || {})[thisWeek()];
   if (!l) return;
-  if (b.id === 'letterGo' && !l.read) { l.read = true; save(); renderLetter(); }
-  runFocus(l.action, b.id === 'letterGo' ? null : b);
+  if (!l.read) { l.read = true; save(); }
+  runFocus(l.action, b);
 });
 
 function letterData() {
@@ -306,7 +314,6 @@ async function ensureLetter() {
       const action = ids.includes(String(r.action || '')) ? String(r.action) : 'today';
       letters[wk] = { text: String(r.letter).trim(), focus: String(r.focus || '').trim(), action, at: Date.now(), read: false };
       save();
-      renderLetter();
       renderFocus();
     }
   } catch (e) {
@@ -315,19 +322,7 @@ async function ensureLetter() {
     letterBusy = false;
   }
 }
-const letterHtml = l => `<p style="margin:4px 0">${esc(l.text)}</p>${l.focus ? `<p class="good" style="margin:6px 0 0">🎯 這週重點：${esc(l.focus)}</p>` : ''}`;
-function renderLetter() {
-  const l = (db.stats.letters || {})[thisWeek()];
-  $('#letterCard').classList.toggle('hidden', !l || l.read || !!session);
-  if (l) $('#letterText').innerHTML = letterHtml(l);
-  $('#letterGo').classList.toggle('hidden', !(l && l.focus && FOCUS_BTN[focusKind(l.action)]));
-  $('#letterGo').disabled = false;
-}
-$('#letterDone').onclick = () => {
-  const l = (db.stats.letters || {})[thisWeek()];
-  if (l) { l.read = true; save(); }
-  renderLetter();
-};
+const letterHtml = l => `<p style="margin:4px 0">${esc(l.text)}</p>${l.focus ? `<p class="good" style="margin:6px 0 0">💡 教練建議：${esc(l.focus)}</p>` : ''}`;
 function renderLetterList() {
   const ls = Object.entries(db.stats.letters || {}).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 8);
   $('#letterList').innerHTML = ls.length

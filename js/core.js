@@ -44,19 +44,23 @@ async function run(fn, ...args) {
 async function callBackend(fn, args) {
   const { url, token } = getConn();
   if (!url || !token) throw new Error('請先到「設定」填寫後端網址和通行碼');
+  const slow = e => { if (e.name === 'TimeoutError') throw new Error('連線太慢，語音沒有載完'); };
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ token, fn, args })
+      body: JSON.stringify({ token, fn, args }),
+      // 訊號差時連線可能一直掛著：語音等 1 分鐘就放棄，之後再要一次。存檔不能這樣做：雲端可能其實存好了，重存會重複計算
+      signal: fn === 'tts' && window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined
     });
   } catch (e) {
+    slow(e);
     throw new Error('連不到後端，請檢查網路，或確認 Apps Script 部署的存取權是「任何人」');
   }
   let d;
   try { d = await res.json(); }
-  catch (e) { throw new Error('後端回應格式不對，請確認後端網址是結尾 /exec 的網址，且存取權是「任何人」'); }
+  catch (e) { slow(e); throw new Error('後端回應格式不對，請確認後端網址是結尾 /exec 的網址，且存取權是「任何人」'); }
   if (!d.ok) throw new Error(d.error);
   return d.result;
 }

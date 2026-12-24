@@ -833,7 +833,7 @@ const weekTests = (async () => {
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, scrollIntoView() {}, value: '', innerHTML: '', textContent: '' });
   let n = 0, reply = () => ({}), drive = {}, badFolder = false;
   const W = {
-    console, Date, $: s => els[s] || (els[s] = el()), toast: t => toasts.push(t), esc: s => String(s), save() {}, renderSetup() {}, audioModel: () => 'a', rec: null,
+    console, Date, $: s => els[s] || (els[s] = el()), toast: t => toasts.push(t), esc: s => String(s), save() {}, renderSetup() {}, audioModel: () => 'a', rec: null, car: null, loaded: false,
     WEEK_REC: { label: '🎤' }, uid: () => 'n' + n++, DAY: 864e5,
     db: { lessons: [], settings: { folders: ['F1', 'F2'] }, stats: { days: {} } },
     gemini: async (sys, user, audio) => { calls.push({ sys, user, audio }); return reply(calls.length, user); },
@@ -852,7 +852,7 @@ const weekTests = (async () => {
     g('topic.js', /const dupKey = .*/), g('topic.js', /function groupDups\([\s\S]*?\n}/), g('topic.js', /function topicLocal\([\s\S]*?\n}/), g('topic.js', /const lessonOf = .*/),
     "const goal = () => 10, dayKey = () => 'd', dayStat = () => ({ n: 0 });", g('stats.js', /function todayPlan\([\s\S]*?\n}/),
     code.slice(0, cut),
-    'Object.assign(this, { weekRows, weekFind, weekKeep, weekItems, weekCur, todayPlan, getPick: () => weekPick, getBusy: () => weekBusy });'
+    'Object.assign(this, { weekRows, weekFind, weekKeep, weekItems, weekCur, todayPlan, findIt: findItem, getPick: () => weekPick, getBusy: () => weekBusy });'
   ].join('\n'), W);
 
   // 挑句子的規則
@@ -904,6 +904,53 @@ const weekTests = (async () => {
   ok(W.todayPlan().queue.map(it => it.id).join() === Array.from({ length: 10 }, (_, i) => 'q' + i).join() && W.todayPlan().overflow.length === 20, '沒有本週重點時，跟原本一樣照到期日');
   W.db.lessons = keepL;
 
+  // 車上聽過、還沒說過的先出：本週的還是最前面
+  const now = Date.now();
+  W.db.stats.week = { name: 'k', ids: ['a', 'c'], at: 3 };
+  Object.assign(W.findIt('a'), { heardAt: now - 1000 }); Object.assign(W.findIt('y'), { heardAt: now - 1000 });
+  Object.assign(W.findIt('w'), { heardAt: now - 30 * 36e5 }); Object.assign(W.findIt('x'), { heardAt: now - 1000, lastAt: now - 500 });
+  const hq = W.todayPlan();
+  ok(hq.queue.slice(0, 4).map(it => it.id).join() === 'a,c,y,x' && hq.nh === 2, '本週裡聽過的 → 本週其他 → 車上聽過的 → 其他；聽完已經說過的、超過一天的不算：' + hq.queue.map(it => it.id).join());
+
+  // 🔊 先把本週的語音備好
+  const waits = [], made = [], has = new Set();
+  let voice = async () => ({});
+  Object.assign(W, { loaded: true, window: { caches: 1 }, navigator: {}, setTimeout: (f, ms) => { waits.push(ms / 1000); setImmediate(f); },
+    voiceHas: async (t, s, l) => has.has([t, s, l].join()), voiceData: async (t, s, l) => { made.push(t); await voice(t); has.add([t, s, l].join()); return {}; } });
+  vm.runInContext(g('car.js', /const carVoices = .*/) + '\n' + g('car.js', /const carReady = .*/) + '\nObject.assign(this, { weekPrep, prepNow: () => prep, prepClear: () => { prep = null; } });', W);
+  const line = () => els['#weekPrep'].innerHTML;
+  W.navigator = { connection: { type: 'cellular' } };
+  await W.weekPrep();
+  ok(!made.length && /備好 0 \/ 2 句/.test(line()) && /行動網路/.test(line()) && /data-week-prep/.test(line()), '行動網路：不自動下載，給按鈕自己決定');
+  await W.weekPrep(true);
+  ok(made.length === 6 && /都備好了/.test(line()), '按了就備：2 句各 3 段（中文、英文、慢速英文）');
+  W.prepClear(); W.navigator = {}; made.length = 0;
+  await W.weekPrep();
+  ok(!made.length && /都備好了/.test(line()), '已經備好的不重做');
+  has.clear(); W.prepClear(); W.db.settings.car = { twice: false }; let failN = 1;
+  voice = async () => { if (failN-- > 0) throw new Error('今天的語音額度用完了，先改用瀏覽器語音'); };
+  await W.weekPrep();
+  ok(waits.join() === '60' && /都備好了/.test(line()) && has.size === 4, '一次要太多：休息 1 分鐘再接著備；設定只唸一次就不備慢速');
+  has.clear(); W.prepClear(); waits.length = 0; voice = async () => { throw new Error('今天的語音額度用完了，先改用瀏覽器語音'); };
+  await W.weekPrep();
+  ok(waits.join() === '60' && !W.prepNow().run && /額度暫時用完/.test(line()) && /data-week-prep/.test(line()), '真的用完了：停下來說明，可以晚點再按');
+  has.clear(); W.prepClear(); voice = async t => { if (t === '中a') throw new Error('語音產生失敗：x'); };
+  await W.weekPrep();
+  ok(/備好 1 \/ 2 句/.test(line()) && /有 1 句產生失敗/.test(line()), '有一句一直失敗：跳過它，其他的照備');
+  has.clear(); W.prepClear(); voice = async () => { W.car = {}; };
+  await W.weekPrep();
+  ok(W.prepNow() === null, '開始開車聽：先備的停下來，結束後可以重新接著備');
+  W.car = null; delete W.db.settings.car;
+  // 打開 App：讀到雲端資料後接著備沒備完的（重畫首頁的時候還沒算載入好）
+  has.clear(); W.prepClear(); W.loaded = false; voice = async () => {};
+  const run0 = W.run, rt0 = W.renderToday;
+  Object.assign(W, { run: async () => ({ rev: 1, hasKey: true }), rev: 1, dirty: false, session: null, hasKey: true, chat: null, tidyLessons: () => false, cacheData() {}, renderToday() {}, refreshTab() {} });
+  vm.runInContext(g('settings.js', /async function syncFromServer[\s\S]*?\n\}/) + '\nthis.syncFromServer = syncFromServer;', W);
+  await W.syncFromServer(true);
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  ok(has.size === 6 && /都備好了/.test(line()), '打開 App 讀到雲端資料後，自動接著備本週的語音');
+  Object.assign(W, { run: run0, renderToday: rt0, loaded: false });
+
   // 出狀況時
   calls.length = 0; toasts.length = 0; badFolder = true;
   reply = () => { throw new Error('超過免費額度'); };
@@ -926,6 +973,89 @@ const weekTests = (async () => {
   ok(merged(null, { name: '新', at: 2 }).name === '新' && merged({ name: '新', at: 2 }, null).name === '新', '本週重點：只有一台有，兩台都會有');
   ok(merged({ off: true, at: 3 }, { name: '舊', at: 1 }).off === true, '取消之後，不會被另一台的舊重點蓋回來');
 })().catch(e => ok(false, '本週重點測試出錯：' + e.stack));
+
+// ---------- 🚗 開車聽：語音沒好先跳過、聽完換自己說（js/car.js） ----------
+const carTests = (async () => {
+  const read = f => fs.readFileSync(path.join(root, 'js', f), 'utf8');
+  const els = {}, toasts = [], started = [];
+  const el = () => { const c = new Set(); return { c, value: '', innerHTML: '', textContent: '', style: {}, checked: false, classList: { add: x => c.add(x), remove: x => c.delete(x), toggle: (x, on) => on ? c.add(x) : c.delete(x) } }; };
+  const $ = s => els[s] || (els[s] = el());
+  let timers = [], n = 0;
+  const player = { on: {}, src: '', paused: true, ended: false, duration: 12, currentTime: 0, addEventListener(k, f) { this.on[k] = f; }, play() { this.paused = false; return Promise.resolve(); }, pause() { this.paused = true; } };
+  const has = new Set();
+  let voice = () => Promise.resolve({ data: '', mime: '' });
+  const C = {
+    console, Date, Math, Map, Set, Promise, Float32Array, $, toast: t => toasts.push(t), save() {}, DAY: 864e5, CAR_ACTIVE_SEC: 600,
+    setTimeout: (f, ms) => { timers.push({ f, s: Math.round(ms / 1000) }); }, window: {}, navigator: {}, document: { hidden: false }, voicePlayer: player,
+    URL: { createObjectURL: () => 'blob:' + n++, revokeObjectURL() {} }, Blob: function () {}, base64ToBytes: () => new Uint8Array(4), encodeWav: () => new Uint8Array(4), resample: a => a,
+    db: { settings: {}, lessons: [] }, dayStat: () => day, dayKey: () => 'd', goal: () => 3, findItem: id => items.find(x => x.id === id), todayType: () => 'oral',
+    unlockVoice() {}, startSession: (q, type, intro) => started.push([q.map(x => x.id).join(), type, intro]), endSession: () => started.push('home'), rotate: a => a, pick: () => [],
+    voiceData: (t, s, l) => voice(t), voiceHas: async t => has.has(t.slice(1))
+  };
+  const day = { car: 0, n: 0 };
+  const items = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, zh: '中' + id, en: 'E' + id, attempts: 0, due: 0 }));
+  vm.createContext(C);
+  vm.runInContext(read('car.js') + '\nObject.assign(this, { startCar, carSayItems, getCar: () => car });', C);
+  const tick = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
+  const fire = async s => { const t = timers.filter(x => x.s === s); timers = timers.filter(x => x.s !== s); t.forEach(x => x.f()); await tick(); };
+  const start = async (opt = {}) => { timers = []; toasts.length = 0; C.db.settings.car = { think: 3, twice: false, loop: opt.loop !== false }; C.startCar(items.slice()); await tick(); };
+  const never = new Promise(() => {}), good = () => Promise.resolve({ data: '', mime: '' });
+
+  // 第一句連線卡住，第三句已經備好
+  voice = t => t.endsWith('a') || t.endsWith('b') ? never : good();
+  has.clear(); has.add('c');
+  $('#carThink').value = '3'; $('#carTwice').value = '0'; $('#carLoop').value = '1';
+  await start();
+  ok(C.getCar().i === 0 && timers.some(x => x.s === 8), '語音還沒好：先等 8 秒');
+  await fire(8);
+  ok(C.getCar().i === 2 && player.src.startsWith('blob:') && /先播備好的句子/.test(toasts.join()), '等太久：跳到這台裝置已經備好的句子，繼續播');
+  ok(!items[0].heardAt && !items[1].heardAt, '跳過的不算聽過，下次會先出');
+  player.ended = true; player.on.pause(); player.on.ended(); player.ended = false; await tick();
+  ok(items[2].heardAt > 0 && C.getCar().i === 3 && C.getCar().playing && day.car === 12, '播完接下一句，記下聽過和秒數');
+
+  // 車子熄火、藍牙斷線：手機自己暫停
+  ok($('#carSay').c.has('hidden'), '播放中不顯示「換我說」');
+  player.paused = true; player.on.pause();
+  ok(!C.getCar().playing && !$('#carSay').c.has('hidden') && /換我說這 1 句/.test($('#carSay').textContent), '手機自己停了：畫面變成暫停，出現「換我說」');
+  $('#carSay').onclick();
+  ok(started.pop().join('|') === 'c|oral|🚗 剛剛車上聽過的' && C.getCar() === null, '按「換我說」：直接練剛剛聽完的句子');
+
+  // 沒有備好的可以跳：再等一下，還是沒有就用瀏覽器語音
+  has.clear(); voice = () => never;
+  await start(); await fire(8);
+  ok(C.getCar().i === 0 && timers.some(x => x.s === 17), '沒有備好的句子可以跳：再多等一下');
+  await fire(17);
+  ok(/語音等太久了，先用瀏覽器語音/.test($('#carStatus').textContent), '還是沒有：改用瀏覽器語音，不會一直停在準備中');
+  $('#carQuit').onclick({ preventDefault() {} });
+  ok(started.pop() === 'home', '一句都沒聽完就結束：直接回首頁');
+
+  // 語音失敗（額度用完）
+  voice = t => t.endsWith('a') ? Promise.reject(new Error('額度用完')) : good();
+  has.add('d'); C.document.hidden = false;
+  await start();
+  ok(C.getCar().i === 0 && /額度用完/.test($('#carStatus').textContent), '螢幕開著：照原本用瀏覽器語音唸這句');
+  $('#carQuit').onclick({ preventDefault() {} }); started.pop();
+  C.document.hidden = true;
+  await start();
+  ok(C.getCar().i === 3, '螢幕關著時瀏覽器語音唸不出來：跳到備好的句子');
+  $('#carQuit').onclick({ preventDefault() {} }); started.pop();
+  C.document.hidden = false; $('#carLoop').value = '0'; has.clear(); has.add('a'); voice = () => never;
+  await start({ loop: false }); C.getCar().i = 1; await fire(8);
+  ok(C.getCar().i === 1, '設定播完就停時，不往回跳到前面的句子');
+  $('#carQuit').onclick({ preventDefault() {} }); started.pop(); $('#carLoop').value = '1';
+
+  // 結束：接著說
+  const later = Date.now() + 864e5;
+  Object.assign(items[0], { attempts: 2, due: later }); Object.assign(items[1], { attempts: 1, due: 1 });
+  ok(C.carSayItems(items).map(x => x.id).join() === 'b,c,d', '換我說：該複習的、沒練過的先出，不超過每日目標');
+  ok(C.carSayItems([items[0]]).length === 1 && C.carSayItems([{ id: '不在了' }]).length === 0, '只聽了已經會的也可以說；課文裡刪掉的不出');
+  voice = good; await start();
+  for (let i = 0; i < 2; i++) { player.ended = true; player.on.ended(); player.ended = false; await tick(); }
+  $('#carQuit').onclick({ preventDefault() {} });
+  ok(/聽了 2 句/.test($('#summary').innerHTML) && /換我說這 2 句/.test($('#summary').innerHTML) && !$('#summary').c.has('hidden'), '按結束：先問要不要把剛剛聽的說一遍');
+  $('#carSayGo').onclick();
+  ok(started.pop()[0] === 'b,a', '說的就是剛剛聽的那幾句');
+})().catch(e => ok(false, '開車聽測試出錯：' + e.stack));
 
 // ---------- 長課文分段整理（js/lessons.js） ----------
 (async () => {
@@ -999,7 +1129,7 @@ const weekTests = (async () => {
   L.gemini = async () => { calls.push(1); throw new Error('金鑰或模型名稱有問題：bad'); };
   try { await L.extractItems('Hi.'); } catch (e) {}
   ok(calls.length === 1, '金鑰錯誤不重試');
-})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => voiceTests).then(() => weekTests).then(() => finishTests());
+})().catch(e => ok(false, '分段整理測試出錯：' + e.stack)).then(() => voiceTests).then(() => weekTests).then(() => carTests).then(() => finishTests());
 
 // ---------- 句子很多時輪著出（開車聽、練習） ----------
 {
@@ -1049,7 +1179,7 @@ const voiceTests = (async () => {
     const store = { keys: async () => [...m.keys()].map(url => ({ url })), delete: async r => m.delete(r.url), match: async k => m.has(k) ? { json: async () => m.get(k) } : undefined, put: async (k, r) => { m.set(k, r.body); } };
     const V = { location: { origin: 'https://x' }, caches: { open: async () => store }, Response: function (b) { this.body = JSON.parse(b); }, logPerf() {}, run: async (fn, text, slow, lang) => { calls.push(lang + ':' + text); return reply(text); } };
     vm.createContext(V);
-    vm.runInContext(code + '\nthis.voiceData = voiceData;', V);
+    vm.runInContext(code + '\nthis.voiceData = voiceData; this.voiceHas = voiceHas;', V);
     await new Promise(r => setTimeout(r, 0));
     return { V, m, calls };
   };
@@ -1063,6 +1193,13 @@ const voiceTests = (async () => {
   const b = await load([], t => ({ data: t }));
   await b.V.voiceData('太棒了！', false, 'zh'); await b.V.voiceData('Great!', false, '');
   ok(b.m.size === 1 && b.m.has(u('en', 'normal', 'Great!')), '後端還是舊版時，中文語音不存在這台裝置（可能是別句的）');
+  // 先備語音和開車聽同時要同一段：只跟後端要一次
+  const c = await load([], async t => { await new Promise(r => setTimeout(r, 5)); if (t === 'bad') throw new Error('x'); return { data: t, v: 2 }; });
+  await Promise.all([c.V.voiceData('Hi.', false, ''), c.V.voiceData('Hi.', false, ''), c.V.voiceData('Hi.', true, '')]);
+  ok(c.calls.length === 2, '同一段語音同時要，只產生一次（慢速是另一段）：' + c.calls.length);
+  ok(await c.V.voiceHas('Hi.', false, '') && !await c.V.voiceHas('Hi.', false, 'zh') && !await c.V.voiceHas('Bye.', false, ''), '查得到這段語音有沒有備好');
+  await c.V.voiceData('bad', false, '').catch(() => {}); await c.V.voiceData('bad', false, '').catch(() => {});
+  ok(c.calls.length === 4, '失敗的不會一直記著，下次再要一次');
 })().catch(e => ok(false, '裝置語音測試出錯：' + e.stack));
 
 // 分段整理的測試是非同步的，等它跑完再印結果

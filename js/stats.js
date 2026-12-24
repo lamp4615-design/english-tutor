@@ -140,9 +140,13 @@ function todayPlan() {
   const done = dayStat(dayKey(now)).n;
   const left = Math.max(goal() - done, 0);
   const size = left || 5;
-  const queue = weekDue.concat(weekFresh, restDue, restFresh).slice(0, size);
-  return { due, fresh: weekFresh.concat(restFresh), done, left, queue, nw: queue.filter(it => inWeek.has(it.id)).length,
-    overflow: due.length > goal() * 2 ? due.slice(goal()).filter(it => !inWeek.has(it.id)) : [] };
+  // 🚗 這一天內車上聽過、聽完還沒說過的，在本週重點和其他句子裡都排前面：趁還記得，聽的和說的是同一批
+  const heard = it => it.heardAt > now - DAY && it.heardAt > (it.lastAt || 0);
+  const rank = it => (inWeek.has(it.id) ? 0 : 2) + (heard(it) ? 0 : 1);
+  const queue = weekDue.concat(weekFresh, restDue, restFresh).sort((a, b) => rank(a) - rank(b)).slice(0, size);
+  const stay = new Set(week.concat(queue));   // 本週的、今天要練的不往後排
+  return { due, fresh: weekFresh.concat(restFresh), done, left, queue, nw: queue.filter(it => inWeek.has(it.id)).length, nh: queue.filter(heard).length,
+    overflow: due.length > goal() * 2 ? due.slice(goal()).filter(it => !stay.has(it)) : [] };
 }
 function lastActiveBefore(today) {
   const keys = Object.keys(db.stats.days).filter(k => k < today && isActive(db.stats.days[k])).sort();
@@ -163,7 +167,7 @@ function renderToday() {
   const mine = new Set(((mineLesson() || {}).items || []).map(it => it.id)), nm = p.queue.filter(it => mine.has(it.id)).length;
   $('#todayPlan').textContent = !p.queue.length ? '所有句子都練過了，可以到「課文」加新的，或用「🙋 我想說…」收自己想說的話'
     : (p.left ? '接下來：' : '想多練的話：') + [nr && `複習 ${nr} 句`, nf && `新句子 ${nf} 句`].filter(Boolean).join('＋') +
-      (p.nw || nm ? `（其中 ${[p.nw && `🎯 本週重點 ${p.nw} 句`, nm && `📝 我的句子 ${nm} 句`].filter(Boolean).join('、')}）` : '') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
+      (p.nw || p.nh || nm ? `（其中 ${[p.nw && `🎯 本週重點 ${p.nw} 句`, p.nh && `🚗 車上聽過的 ${p.nh} 句`, nm && `📝 我的句子 ${nm} 句`].filter(Boolean).join('、')}）` : '') + `，約 ${Math.max(1, Math.round(p.queue.length * 0.7))} 分鐘`;
   $('#streak').innerHTML = `<b>🔥 ${st.current}</b>連續天數${st.restLeft ? '' : '<br>本週補休已用'}`;
   $('#todayBtn').textContent = p.left ? '開始今天的練習' : '再多練 5 句';
   $('#todayBtn').disabled = !p.queue.length;
@@ -177,7 +181,6 @@ function renderToday() {
   const c = levelCounts(everyItem());
   $('#levels').innerHTML = LEVELS.map(([icon, name], i) => `<span>${icon} ${name} ${c[i]}</span>`).join('');
   renderCalendar(st);
-  renderLetter();
   renderFocus();
   ensureLetter();
 }

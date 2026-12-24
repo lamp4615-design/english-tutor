@@ -114,8 +114,12 @@ h3.sub{font-size:15px;margin:14px 0 2px}
 .streak b{display:block;font-size:24px;color:var(--mid)}
 .btn.big{width:100%;padding:13px;font-size:17px}
 .welcome{background:var(--mid-bg);color:var(--mid);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:15px}
-.focus{display:flex;align-items:center;gap:8px;background:var(--soft);border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:15px}
-.focus .t{flex:1;min-width:0}
+.focus{display:flex;align-items:flex-start;gap:8px;background:var(--soft);border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:15px}
+.focus details{flex:1;min-width:0}
+.focus summary{line-height:32px}
+.focus details:not([open]) summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.focus details[open] summary{line-height:1.6}
+.focus p{margin:6px 0 2px}
 .focus .btn{flex:none}
 .levels{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--muted)}
 .levels span{background:var(--bg);border-radius:8px;padding:2px 10px}
@@ -190,7 +194,6 @@ h3.sub{font-size:15px;margin:14px 0 2px}
 .tview table{margin-top:6px;font-variant-numeric:tabular-nums}
 .drill{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:8px 0}
 .drill .t{flex:1}
-.letter{border-color:var(--accent)}
 .letter-item{border-top:1px solid var(--line);padding:10px 0}
 .letter-item .d{font-size:13px;color:var(--muted)}
 .msg{margin:10px 0;max-width:88%}
@@ -306,7 +309,10 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
       <div class="streak" id="streak"></div>
     </div>
     <div class="welcome hidden" id="welcome"></div>
-    <div class="focus hidden" id="focus"></div>
+    <div class="focus hidden" id="focus">
+      <details id="letter"><summary id="letterSum"></summary><p id="letterText"></p></details>
+      <button class="btn small primary" id="letterGo" data-focus></button>
+    </div>
     <button class="btn primary big" id="todayBtn"></button>
     <div class="levels" id="levels"></div>
   </div>
@@ -324,12 +330,6 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
       </div>
     </div>
     <div id="weekBox" class="topic-box hidden"></div>
-  </div>
-
-  <div class="card hidden letter" id="letterCard">
-    <h2>📬 這週的教練信</h2>
-    <div id="letterText"></div>
-    <div class="actions"><span class="grow"></span><button class="btn small" id="letterDone">看完了</button><button class="btn small primary hidden" id="letterGo" data-focus>照這個重點練</button></div>
   </div>
 
   <div class="card" id="wantCard">
@@ -411,6 +411,7 @@ nav button.navdot::after{content:'';display:inline-block;width:7px;height:7px;bo
       <button class="btn primary" id="carPlay" title="播放／暫停">⏸</button>
       <button class="btn" id="carNext" title="下一句">⏭</button>
     </div>
+    <button class="btn primary big hidden" id="carSay"></button>
     <div class="actions"><button class="btn small" id="carRedo" title="這句的語音和畫面不一樣時按">🔄 這句唸得不對，重新產生語音</button></div>
     <div class="row">
       <div><label>中文唸完停幾秒（讓你先說）</label><select id="carThink">

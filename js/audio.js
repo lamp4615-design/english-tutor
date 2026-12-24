@@ -279,6 +279,11 @@ async function dropOldZhVoices() {
   return old.length;
 }
 dropOldZhVoices().catch(() => {});
+const voicePending = new Map();
+// 這段語音存在這台裝置了嗎（不用網路就能播）
+async function voiceHas(text, slow, lang) {
+  try { return !!await (await caches.open(VOICE_STORE)).match(voiceKey(text, slow, lang)); } catch (e) { return false; }
+}
 // fresh：這句唸錯了，不用存好的，重新產生並蓋掉（雲端和這台裝置都換成新的）
 async function voiceData(text, slow, lang, fresh) {
   const key = voiceKey(text, slow, lang);
@@ -288,7 +293,13 @@ async function voiceData(text, slow, lang, fresh) {
     const hit = fresh ? null : await store.match(key);
     if (hit) { logPerf('tts（這台裝置）', 0); return await hit.json(); }
   } catch (e) {}
-  const a = await run('tts', text, !!slow, lang || '', !!fresh);
+  // 同一段正在產生就等同一個，不重複要（先備語音和開車聽可能同時要同一句，重複要會浪費額度）
+  if (!voicePending.has(key) || fresh) {
+    const p = run('tts', text, !!slow, lang || '', !!fresh), off = () => { if (voicePending.get(key) === p) voicePending.delete(key); };
+    voicePending.set(key, p);
+    p.then(off, off);
+  }
+  const a = await voicePending.get(key);
   // 後端還是舊版（沒有 v: 2）時，中文語音可能是別句的，先不存在這台裝置
   if (store && (lang !== 'zh' || a.v >= 2)) store.put(key, new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } })).catch(() => {});
   return a;
